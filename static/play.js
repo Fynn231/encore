@@ -1,0 +1,591 @@
+"use strict";
+/* encore · Play mode — Liner Notes, Discography, Head to Head, Time Machine, Listener Card.
+   Relies on helpers from app.js ($, api, esc, fmt, art, S, …). */
+
+const P = { range: null, years: [], view: "hub" };
+const PLAY = $("#play");
+const STAGE = () => $("#pStage");
+const trunc = (s, n) => (String(s).length > n ? String(s).slice(0, n - 1) + "…" : String(s));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const MONTH = (ts) => new Date(ts * 1000).toLocaleDateString(undefined, { month: "short", year: "numeric" });
+
+function rng(seed) {
+  let s = [...String(seed)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) || 1;
+  return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+}
+function pal(seed) {
+  const h = hashHue(seed);
+  return { h, a: `hsl(${h},72%,60%)`, b: `hsl(${(h + 35) % 360},60%,30%)`, c: `hsl(${(h + 180) % 360},55%,72%)`,
+           d: `hsl(${(h + 15) % 360},35%,11%)`, cream: "#f2e8d5", ink: "#17130f" };
+}
+function wrap(str, max) {
+  const words = String(str).split(/\s+/), lines = [];
+  let cur = "";
+  for (const w of words) {
+    if ((cur + " " + w).trim().length > max && cur) { lines.push(cur); cur = w; } else cur = (cur + " " + w).trim();
+  }
+  if (cur) lines.push(cur);
+  return lines.slice(0, 4);
+}
+const DAYFULL = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
+const SERIF = "New York, Iowan Old Style, Georgia, serif";
+const SANS = "-apple-system, Helvetica Neue, Helvetica, Arial, sans-serif";
+
+/* ── generative record covers (pure SVG so they export cleanly to PNG) ── */
+function coverSVG(seed, { title = "", subtitle = "", data = null, size = 600, cls = "cover" } = {}) {
+  const r = rng(seed), p = pal(seed), S0 = 600;
+  const style = Math.floor(r() * 4);
+  let art = "";
+  if (style === 0) { // offset rings
+    const cx = 180 + r() * 240, cy = 140 + r() * 200;
+    art += `<rect width="600" height="600" fill="${p.b}"/>`;
+    for (let i = 14; i > 0; i--) {
+      const v = data ? data[i % data.length] / Math.max(...data) : r();
+      art += `<circle cx="${cx}" cy="${cy}" r="${i * 34}" fill="${i % 2 ? p.a : p.b}" opacity="${0.35 + v * 0.65}"/>`;
+    }
+    art += `<circle cx="${cx}" cy="${cy}" r="26" fill="${p.cream}"/>`;
+  } else if (style === 1) { // bauhaus tiles
+    art += `<rect width="600" height="600" fill="${p.d}"/>`;
+    const cols = [p.a, p.c, p.cream, p.b];
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+      const k = Math.floor(r() * 5), c = cols[Math.floor(r() * 4)], X = x * 150, Y = y * 150;
+      if (k === 0) art += `<path d="M${X},${Y + 150} A150,150 0 0 1 ${X + 150},${Y} L${X + 150},${Y + 150}Z" fill="${c}"/>`;
+      else if (k === 1) art += `<circle cx="${X + 75}" cy="${Y + 75}" r="60" fill="${c}"/>`;
+      else if (k === 2) art += `<rect x="${X + 20}" y="${Y + 20}" width="110" height="110" fill="${c}" opacity=".85"/>`;
+      else if (k === 3) art += `<path d="M${X},${Y} L${X + 150},${Y + 150} L${X},${Y + 150}Z" fill="${c}"/>`;
+    }
+  } else if (style === 2) { // radial burst (uses listening-clock data when given)
+    art += `<rect width="600" height="600" fill="${p.cream}"/>`;
+    const n = data ? data.length : 48, mx = data ? Math.max(1, ...data) : 1;
+    for (let i = 0; i < n; i++) {
+      const v = data ? data[i] / mx : 0.2 + r() * 0.8, a = (i / n) * Math.PI * 2 - Math.PI / 2;
+      const r0 = 70, r1 = r0 + 40 + v * 200;
+      art += `<line x1="${300 + Math.cos(a) * r0}" y1="${280 + Math.sin(a) * r0}" x2="${300 + Math.cos(a) * r1}" y2="${280 + Math.sin(a) * r1}" stroke="${v > 0.85 ? p.a : p.ink}" stroke-width="${data ? 9 : 5}" stroke-linecap="round"/>`;
+    }
+    art += `<circle cx="300" cy="280" r="46" fill="${p.a}"/>`;
+  } else { // diagonal bands + sun
+    art += `<rect width="600" height="600" fill="${p.c}"/>`;
+    art += `<circle cx="${200 + r() * 200}" cy="${150 + r() * 120}" r="${110 + r() * 60}" fill="${p.cream}"/>`;
+    let x = -600;
+    while (x < 600) { const w = 30 + r() * 90; art += `<path d="M${x},600 L${x + 600},0 L${x + 600 + w},0 L${x + w},600Z" fill="${r() > 0.5 ? p.b : p.a}" opacity=".9"/>`; x += w + 20 + r() * 80; }
+  }
+  const lines = wrap(title, 17), dark = style === 2;
+  const tc = dark ? p.ink : p.cream;
+  const ty = 600 - 44 - (lines.length - 1) * 50;
+  const text = lines.map((l, i) => `<tspan x="40" y="${ty + i * 50}">${esc(l)}</tspan>`).join("");
+  return `<svg class="${cls}" xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${S0} ${S0}">
+    ${art}
+    <rect width="600" height="600" fill="url(#vg${hashHue(seed)})"/>
+    <defs><linearGradient id="vg${hashHue(seed)}" x1="0" y1="0" x2="0" y2="1"><stop offset=".55" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="${dark ? 0 : 0.45}"/></linearGradient></defs>
+    <text x="40" y="56" font-family="${SANS}" font-size="15" font-weight="700" letter-spacing="4" fill="${tc}" opacity=".85">${esc(String(subtitle).toUpperCase())}</text>
+    <text font-family="${SERIF}" font-size="48" font-weight="500" letter-spacing="-1.5" fill="${tc}">${text}</text>
+    <text x="560" y="56" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="20" fill="${tc}" opacity=".8">encore</text>
+  </svg>`;
+}
+
+function vinylHTML(img, seed, cls = "") {
+  const bg = img ? `background-image:url('${esc(img)}')` : `background:${pal(seed).a}`;
+  return `<div class="vinyl ${cls}"><div class="label" style="${bg}"></div></div>`;
+}
+
+async function downloadSVG(svg, w, h, name) {
+  const url = URL.createObjectURL(new Blob([svg.replace(/class="[^"]*"/, "")], { type: "image/svg+xml" }));
+  try {
+    const img = new Image();
+    await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = url; });
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    c.getContext("2d").drawImage(img, 0, 0, w, h);
+    const blob = await new Promise((ok) => c.toBlob(ok, "image/png"));
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+    toast("Saved " + name);
+  } catch (e) { toast("Couldn't export the image: " + e.message); }
+  finally { URL.revokeObjectURL(url); }
+}
+const downloads = {};  // id -> [svg, w, h, filename]
+function dlButton(id, label) { return `<button class="p-cta ghost" data-dl="${id}">↓ ${label}</button>`; }
+
+/* ── shell ── */
+const rangeQS = (r) => (typeof r === "string" ? "range=" + encodeURIComponent(r) : `range=custom&from=${r.from}&to=${r.to}`);
+function rangeLabel(r) {
+  if (typeof r !== "string") return r.label || "Era";
+  if (r === "all") return "Lifetime";
+  if (r.startsWith("year:")) return r.slice(5);
+  return { "1y": "Past Year", "6m": "Past 6 Months", "4w": "Past 4 Weeks" }[r] || r;
+}
+function rangeChips() {
+  const opts = [...P.years.slice().reverse().map((y) => "year:" + y.year), "1y", "6m", "all"];
+  return `<div class="p-ranges">${opts.map((o) => `<button data-prange="${o}" class="${o === P.range ? "on" : ""}">${rangeLabel(o)}</button>`).join("")}</div>`;
+}
+const loading = (msg) => `<div class="p-loading">${vinylHTML(null, "load", "spin")}<div>${esc(msg)}</div></div>`;
+const userName = () => (S.status && S.status.user && S.status.user.name) || "you";
+
+async function openPlay(view = "hub") {
+  PLAY.hidden = false;
+  document.body.style.overflow = "hidden";
+  if (!P.years.length) P.years = (await api("/api/years")).years;
+  if (!P.range) {
+    const cy = new Date().getFullYear();
+    P.range = P.years.some((y) => y.year === cy) ? "year:" + cy : "all";
+  }
+  if (location.hash !== "#play") history.replaceState(null, "", "#play");
+  show(view);
+}
+function closePlay() {
+  stopStory();
+  PLAY.hidden = true;
+  document.body.style.overflow = "";
+  history.replaceState(null, "", location.pathname);
+}
+function show(view, opts) {
+  stopStory();
+  P.view = view;
+  $("#pBack").hidden = view === "hub";
+  STAGE().scrollTop = 0;
+  ({ hub: renderHub, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard })[view](opts);
+}
+
+/* ── hub ── */
+const GAMES = [
+  { id: "liner", title: "Liner Notes", sub: "Your listening for the period, pressed to vinyl, track by track." },
+  { id: "disco", title: "Discography", sub: "Every era of your listening history, shelved as albums." },
+  { id: "h2h", title: "Head to Head", sub: "Two songs, one crossfader. Which got more of your ears?" },
+  { id: "tm", title: "Time Machine", sub: "Drop the needle on the day you first heard it." },
+  { id: "card", title: "Listener Card", sub: "Your collectible card: archetype, rarity, signature move." },
+];
+function renderHub() {
+  STAGE().innerHTML = `<div class="hub">
+    <div class="p-kicker">encore · play</div>
+    <h1>Put a <em>record</em> on.</h1>
+    <p class="lede">Your listening history, turned into things to flip through, play and share. Pick the period to press, then pull a record from the crate.</p>
+    ${rangeChips()}
+    <div class="crate">${GAMES.map((g) => `
+      <button class="sleeve" data-game="${g.id}">
+        <div class="sl">${vinylHTML(null, g.id)}${coverSVG("hub-" + g.id, { title: g.title, subtitle: g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
+        <h3>${g.title}</h3><p>${g.sub}</p>
+      </button>`).join("")}</div>
+  </div>`;
+}
+
+/* ── story engine ── */
+let story = null;
+function stopStory() { if (story) { clearTimeout(story.t); story = null; } }
+function runStory(scenes) {
+  const root = STAGE();
+  root.innerHTML = `<div class="story"><div class="grooves">${scenes.map(() => "<i></i>").join("")}</div>
+    <div class="scene" id="scene"></div><div class="tap-hint">tap right to continue · tap left to go back</div></div>`;
+  let i = 0;
+  const go = (n) => {
+    if (!story || n < 0 || n >= scenes.length) return;
+    i = n;
+    $$(".grooves i", root).forEach((el, k) => {
+      el.className = k < i || (k === i && i === scenes.length - 1) ? "done" : k === i ? "cur" : "";
+      el.style.animationDuration = (scenes[i].dur || 9000) + "ms";
+    });
+    const sc = $("#scene");
+    sc.innerHTML = `<div class="scene-inner">${scenes[i].html}</div>`;
+    scenes[i].after && scenes[i].after(sc);
+    clearTimeout(story.t);
+    if (i < scenes.length - 1) story.t = setTimeout(() => go(i + 1), scenes[i].dur || 9000);
+  };
+  story = { t: null, step: (d) => go(i + d) };
+  $("#scene").addEventListener("click", (e) => {
+    if (e.target.closest("button, a")) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    go(e.clientX < r.left + r.width * 0.3 ? i - 1 : i + 1);
+  });
+  go(0);
+}
+function countUp(el, to, ms = 1600) {
+  const t0 = performance.now();
+  const f = (t) => { const k = Math.min(1, (t - t0) / ms), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(to * e); if (k < 1) requestAnimationFrame(f); };
+  requestAnimationFrame(f);
+}
+
+function clockSVG(hours, accentSeed) {
+  const mx = Math.max(1, ...hours), p = pal(accentSeed);
+  const peak = hours.indexOf(Math.max(...hours));
+  let s = `<svg viewBox="0 0 400 400" class="clock-vinyl"><circle cx="200" cy="200" r="118" fill="#141210"/>`;
+  for (let k = 0; k < 9; k++) s += `<circle cx="200" cy="200" r="${54 + k * 7}" fill="none" stroke="#221e1b" stroke-width="1"/>`;
+  s += `<circle cx="200" cy="200" r="40" fill="${p.a}"/><circle cx="200" cy="200" r="4" fill="#0c0a09"/>`;
+  hours.forEach((v, h) => {
+    const a = (h / 24) * Math.PI * 2 - Math.PI / 2, r0 = 128, r1 = r0 + 6 + (v / mx) * 62;
+    s += `<line x1="${200 + Math.cos(a) * r0}" y1="${200 + Math.sin(a) * r0}" x2="${200 + Math.cos(a) * r1}" y2="${200 + Math.sin(a) * r1}" stroke="${h === peak ? "var(--accent)" : "#f2e8d5"}" stroke-opacity="${h === peak ? 1 : 0.35 + (v / mx) * 0.55}" stroke-width="7" stroke-linecap="round"><title>${hourLabel(h)}: ${fmtMin(v)} min</title></line>`;
+  });
+  [[0, "12a"], [6, "6a"], [12, "12p"], [18, "6p"]].forEach(([h, l]) => {
+    const a = (h / 24) * Math.PI * 2 - Math.PI / 2;
+    s += `<text x="${200 + Math.cos(a) * 108}" y="${204 + Math.sin(a) * 108}" text-anchor="middle" font-size="11" fill="#f2e8d5" opacity=".45" font-family="${SANS}">${l}</text>`;
+  });
+  return s + "</svg>";
+}
+
+function backSVG({ label, title, tracks, artists, hours, user }) {
+  const p = pal(title);
+  const row = (t, i, y) => `<text x="${i < 6 ? 44 : 316}" y="${y}" font-family="${SANS}" font-size="13.5" fill="${p.ink}"><tspan font-weight="700" fill-opacity=".45">${String(i + 1).padStart(2, "0")}</tspan>  ${esc(trunc(t.track_name, 23))}</text>
+    <text x="${i < 6 ? 284 : 556}" y="${y}" text-anchor="end" font-family="Menlo, monospace" font-size="12" fill="${p.ink}" fill-opacity=".6">×${t.plays}</text>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
+    <rect width="600" height="600" fill="#efe4cf"/>
+    <rect x="16" y="16" width="568" height="568" fill="none" stroke="${p.ink}" stroke-opacity=".15"/>
+    <text x="44" y="70" font-family="${SERIF}" font-size="30" font-style="italic" fill="${p.ink}">${esc(trunc(title, 34))}</text>
+    <text x="44" y="96" font-family="${SANS}" font-size="12" letter-spacing="3" font-weight="700" fill="${p.ink}" fill-opacity=".55">${esc(label.toUpperCase())} · A RECORD BY ${esc(trunc(user, 24).toUpperCase())}</text>
+    <line x1="44" x2="556" y1="122" y2="122" stroke="${p.ink}" stroke-opacity=".2"/>
+    <text x="44" y="156" font-family="${SANS}" font-size="12" letter-spacing="4" font-weight="800" fill="${p.a}">SIDE A</text>
+    <text x="316" y="156" font-family="${SANS}" font-size="12" letter-spacing="4" font-weight="800" fill="${p.a}">SIDE B</text>
+    ${tracks.slice(0, 12).map((t, i) => row(t, i, 188 + (i % 6) * 34)).join("")}
+    <line x1="44" x2="556" y1="410" y2="410" stroke="${p.ink}" stroke-opacity=".2"/>
+    <text font-family="${SERIF}" font-size="15" fill="${p.ink}" fill-opacity=".8">
+      ${wrap("Featuring " + artists.slice(0, 5).map((a) => a.artist_name).join(", "), 64).map((l, i) => `<tspan x="44" y="${442 + i * 22}">${esc(l)}</tspan>`).join("")}
+    </text>
+    <text x="44" y="540" font-family="${SANS}" font-size="12" letter-spacing="2" fill="${p.ink}" fill-opacity=".55">TOTAL RUNTIME ${fmt(hours)} HOURS · ×N = TIMES PLAYED</text>
+    <text x="556" y="556" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="20" fill="${p.ink}">encore</text>
+    <circle cx="534" cy="70" r="22" fill="none" stroke="${p.ink}" stroke-opacity=".3"/><circle cx="534" cy="70" r="7" fill="${p.a}"/>
+  </svg>`;
+}
+
+/* ── Liner Notes ── */
+const ROLES = ["lead vocals", "harmonies", "rhythm section", "strings & keys", "special thanks"];
+async function renderLiner(opts = {}) {
+  const range = opts.range || P.range, label = rangeLabel(opts.range ? { label: opts.label } : range), rq = rangeQS(range);
+  STAGE().innerHTML = loading("Pressing your record…");
+  const [ov, tt, ta, ins, clock] = await Promise.all([
+    api(`/api/overview?${rq}`), api(`/api/top?kind=tracks&limit=12&${rq}`), api(`/api/top?kind=artists&limit=6&${rq}`),
+    api(`/api/insights?${rq}`), api(`/api/clock?${rq}`),
+  ]);
+  const c = ov.current, t1 = tt.items[0], a1 = ta.items[0];
+  if (!t1) { STAGE().innerHTML = `<div class="p-empty">No listening in this period yet. Pick another one in the crate.</div>`; return; }
+  const t1d = await api(t1.track_id ? `/api/track?id=${encodeURIComponent(t1.track_id)}` : `/api/track?name=${encodeURIComponent(t1.track_name)}&artist=${encodeURIComponent(t1.artist_name)}`);
+  const hours = c.ms / 3.6e6, lps = Math.max(1, Math.round((c.ms / 60000) / 45));
+  const hoursByHour = Array.from({ length: 24 }, (_, h) => clock.grid.reduce((s, row) => s + row[h], 0));
+  const byDay = clock.grid.map((row) => row.reduce((a, b) => a + b, 0));
+  const peakD = byDay.indexOf(Math.max(...byDay)), peakH = hoursByHour.indexOf(Math.max(...hoursByHour));
+  const seed = "liner" + JSON.stringify(range);
+  const titles = [`“${trunc(t1.track_name, 22)}” and Other Songs`, `${fmt(hours)} Hours with ${trunc(a1.artist_name, 18)}`,
+                  `Music for ${DAYFULL[peakD].slice(0, -1)} Nights`, `The ${label} Sessions`, `Songs I Couldn't Skip`];
+  const title = titles[Math.floor(rng(seed)() * titles.length)];
+  const cover = coverSVG(seed, { title, subtitle: label, data: hoursByHour });
+  const back = backSVG({ label, title, tracks: tt.items, artists: ta.items, hours, user: userName() });
+  downloads.front = [cover, 1200, 1200, `encore-${label}-front.png`.replace(/\s+/g, "-")];
+  downloads.back = [back, 1200, 1200, `encore-${label}-back.png`.replace(/\s+/g, "-")];
+  const showPrev = typeof range === "string" && range !== "all" && !range.startsWith("year:") && ov.previous.ms;
+  const pct = showPrev ? Math.round(((c.ms - ov.previous.ms) / ov.previous.ms) * 100) : null;
+  const perLp = lps > 120 ? Math.ceil(lps / 120) : 1;
+  const obs = ins.obsessions.find((o) => (o.track_id && o.track_id === t1.track_id) || o.track_name === t1.track_name);
+  const plats = ins.platforms, platTot = plats.reduce((a, b) => a + b.ms, 0);
+
+  const scenes = [
+    { dur: 3000, html: `<div class="pressing">${vinylHTML(t1.image_lg || t1.image, seed, "spin")}<div class="p-kicker">Pressing your ${esc(label)} record</div></div>` },
+    { html: `<div class="cover-reveal"><div class="sl">${vinylHTML(t1.image_lg || t1.image, seed, "spin")}${cover}</div>
+        <div><div class="p-kicker">${esc(label)} · a record by ${esc(userName())}</div><h2 class="big">${esc(title)}</h2>
+        <div class="say">${fmt(c.streams)} streams across ${fmt(c.tracks)} songs and ${fmt(c.artists)} artists. Let's play it from the top.</div></div></div>` },
+    { html: `<div class="p-kicker">Total runtime</div><div class="counter"><span id="cnt">0</span><small>minutes</small></div>
+        <div class="say" style="margin-top:14px">That's <b>${fmt(hours)} hours</b>, or <b>${fmt(lps)} vinyl LPs</b> played back to back${pct != null ? `, <b>${pct >= 0 ? pct + "% more" : -pct + "% less"}</b> than the period before` : ""}.</div>
+        <div class="lp-row">${Array.from({ length: Math.min(120, Math.ceil(lps / perLp)) }, (_, k) => `<i style="animation-delay:${k * 12}ms"></i>`).join("")}</div>
+        ${perLp > 1 ? `<div class="say" style="font-size:13px;margin-top:8px;opacity:.6">each record = ${perLp} LPs</div>` : ""}`,
+      after: (sc) => countUp($("#cnt", sc), c.ms / 60000) },
+    { html: `<div class="track-one">${vinylHTML(t1.image_lg || t1.image, t1.track_name, "spin")}
+        <div><div class="p-kicker">Side A · Track 1</div><h2 class="big">${esc(t1.track_name)}</h2>
+        <div class="say">by <b>${esc(t1.artist_name)}</b>. You played it <b>${fmt(t1.plays)} times</b>, ${fmtHours(t1.ms)} of one song.
+        ${t1d.first_ts ? `You first heard it on <b>${dateFmt(t1d.first_ts, { month: "long", day: "numeric", year: "numeric" })}</b>.` : ""}
+        ${obs && obs.peak > 4 ? ` In one week alone it got <b>${obs.peak} plays</b>.` : ""}</div></div></div>` },
+    { html: `<div class="p-kicker">Featuring</div><div class="credits" style="margin-top:18px">${ta.items.slice(0, 5).map((a, i) => `
+        <div class="credit" style="animation-delay:${i * 180}ms"><span>${esc(a.artist_name)}</span><span class="dots"></span><span class="role">${ROLES[i]}</span><small>${fmt(a.plays)} streams</small></div>`).join("")}</div>` },
+    { html: `<div class="two"><div>${clockSVG(hoursByHour, seed)}</div><div><div class="p-kicker">Recorded at</div>
+        <h2 class="big" style="font-size:clamp(34px,4.6vw,64px)">${DAYFULL[peakD]}, around <em>${hourLabel(peakH)}</em></h2>
+        <div class="say">That's when most of this record was made.</div>
+        ${plats.length ? `<div class="studios">${plats.slice(0, 4).map((p) => `<div class="studio"><span>${esc(p.name)}</span><span class="b"><i style="width:${(p.ms / plats[0].ms) * 100}%"></i></span><span>${Math.round((p.ms / platTot) * 100)}%</span></div>`).join("")}</div>` : ""}
+        </div></div>` },
+  ];
+  if (ins.discoveries.length) scenes.push({ html: `<div class="p-kicker">New signings</div>
+      <h2 class="big">You signed <em>${ins.discoveries.length}${ins.discoveries.length >= 8 ? "+" : ""}</em> new artist${ins.discoveries.length > 1 ? "s" : ""}.</h2>
+      <div class="say">Heard for the very first time in this period, and they stuck around.</div>
+      <div class="signings">${ins.discoveries.slice(0, 6).map((a, i) => `<div class="signing" style="animation-delay:${i * 120}ms">${art(a.image, a.artist_name, "round")}<b>${esc(a.artist_name)}</b><span>signed ${dateFmt(a.first_ts, { month: "short", day: "numeric" })} · ${fmt(a.plays)} plays</span></div>`).join("")}</div>` });
+  const hid = ins.forgotten[0];
+  if (hid) scenes.push({ html: `<div class="hidden-track"><div class="p-kicker">Hidden track</div><h2 class="big">Every good record has one.</h2>
+      ${art(hid.image, hid.track_name)}
+      <div class="say"><b>${esc(hid.track_name)}</b> by ${esc(hid.artist_name)}. You played it <b>${fmt(hid.plays)} times</b>, then it went quiet after ${MONTH(hid.last_ts)}. Maybe tonight's the night.</div></div>` });
+  scenes.push({ html: `<div class="backcover"><div>${cover}</div><div>${back}</div></div>
+      <div class="p-actions">${dlButton("front", "Front cover")}${dlButton("back", "Back cover")}
+      <button class="p-cta" data-replay>↺ Play it again</button><button class="p-cta ghost" data-game="hub">Back to the crate</button></div>` });
+  scenes[scenes.length - 1].after = (sc) => { const b = $("[data-replay]", sc); b.onclick = () => renderLiner(opts); };
+  runStory(scenes);
+}
+
+/* ── Discography ── */
+async function renderDisco() {
+  STAGE().innerHTML = loading("Shelving your eras…");
+  const { eras } = await api("/api/play/eras");
+  if (!eras.length) { STAGE().innerHTML = `<div class="p-empty">Not enough history for eras yet. Your export will fill this shelf.</div>`; return; }
+  const total = eras.reduce((s, e) => s + (e.to - e.from), 0);
+  const yrs = (e) => `${MONTH(e.from)} – ${MONTH(e.to - 86400)}`;
+  STAGE().innerHTML = `<div class="disco">
+    <div class="p-kicker">Discography</div><h1>${eras.length} eras of you</h1>
+    <p class="say" style="color:rgba(242,232,213,.6);margin:0">Each record is a stretch of time defined by the artist you leaned on hardest compared with your usual mix.</p>
+    <div class="shelf" id="shelf">${eras.map((e, i) => `
+      <button class="sleeve" data-era="${i}"><div class="sl">${vinylHTML(e.anthem && e.anthem.image, e.artist)}${coverSVG("era" + e.artist + e.from, { title: e.title, subtitle: new Date(e.from * 1000).getFullYear() + " · " + e.season })}</div>
+      <div class="yr">${yrs(e)}</div><h3>${esc(e.title)}</h3></button>`).join("")}</div>
+    <div class="ribbon">${eras.map((e, i) => `<div data-era="${i}" title="${esc(e.title)}" style="flex:${e.to - e.from};background:${pal("era" + e.artist + e.from).a}"></div>`).join("")}</div>
+    <div id="eraDetail"></div></div>`;
+  const pick = (i) => {
+    const e = eras[i];
+    $$("[data-era]").forEach((el) => el.classList.toggle("on", +el.dataset.era === i));
+    $("#eraDetail").innerHTML = `<div class="era-detail"><div>
+      <div class="p-kicker">${yrs(e)} · ${Math.round(((e.to - e.from) / total) * 100)}% of your history</div><h2>${esc(e.title)}</h2>
+      <div class="say"><b>${esc(e.artist)}</b> made up ${Math.round(e.share * 100)}% of everything you played.${e.anthem ? ` The anthem: <b>${esc(e.anthem.track_name)}</b>.` : ""}</div>
+      <div class="era-stats"><div><b>${fmt(e.plays)}</b><span>streams</span></div><div><b>${fmt(e.ms / 3.6e6)}</b><span>hours</span></div><div><b>${e.artists.length}</b><span>main artists</span></div></div>
+      <div class="say" style="font-size:14px">Also on this record: ${e.artists.filter((a) => a.artist_name !== e.artist).map((a) => esc(a.artist_name)).join(", ") || "nobody else"}.</div>
+      <div class="p-actions"><button class="p-cta" data-press="${i}">▶ Play this era as Liner Notes</button></div>
+    </div><div><div class="p-kicker" style="margin-bottom:8px">Defining tracks</div>${e.tracks.map((t, k) => `
+      <div class="p-row"><span class="n">${k + 1}</span>${art(t.image, t.track_name)}<div style="min-width:0;text-align:left"><div class="t1">${esc(t.track_name)}</div><div class="t2">${esc(t.artist_name)}</div></div><span class="t2">${fmt(t.plays)}</span></div>`).join("")}
+    </div></div>`;
+    $("[data-press]").onclick = () => show("liner", { range: { from: e.from, to: e.to }, label: e.title });
+  };
+  STAGE().onclick = null;
+  $$("[data-era]").forEach((el) => (el.onclick = () => pick(+el.dataset.era)));
+  pick(eras.length - 1);
+  $("#shelf").scrollLeft = 1e6;
+}
+
+/* ── Head to Head ── */
+const WIN = ["Your ears don't lie.", "Called it.", "You know yourself.", "Certified.", "Correct, and smug about it."];
+const MISS = ["Plot twist.", "Your ears lied to you.", "The data begs to differ.", "Not this time."];
+let H = null;
+async function renderH2H() {
+  STAGE().innerHTML = loading("Cueing up both decks…");
+  const [tr, ar] = await Promise.all([api("/api/top?kind=tracks&limit=150&range=all"), api("/api/top?kind=artists&limit=60&range=all")]);
+  H = { tracks: tr.items.filter((t) => t.plays > 0), artists: ar.items.filter((a) => a.plays > 1), streak: 0, lives: 3, right: 0, total: 0,
+        best: +localStorage.getItem("h2hBest") || 0, locked: false };
+  h2hRound();
+}
+function h2hRound() {
+  const kind = H.artists.length > 4 && Math.random() < 0.35 ? "artist" : "track";
+  const pool = kind === "artist" ? H.artists : H.tracks;
+  const maxRatio = Math.max(1.12, 4 - H.streak * 0.3);
+  let a, b, tries = 0;
+  do {
+    a = pool[Math.floor(Math.random() * pool.length)];
+    const cands = pool.filter((x) => x !== a && x.plays !== a.plays && Math.max(x.plays, a.plays) / Math.min(x.plays, a.plays) <= maxRatio);
+    b = cands[Math.floor(Math.random() * cands.length)];
+  } while (!b && ++tries < 40);
+  if (!b) b = pool.find((x) => x !== a && x.plays !== a.plays);
+  H.pair = Math.random() < 0.5 ? [a, b] : [b, a];
+  H.kind = kind;
+  H.locked = false;
+  const card = (x, i) => `<div class="duel" data-pick="${i}"><span class="kind">${kind}</span>
+      ${kind === "artist" ? art(x.image, x.artist_name, "round") : art(x.image_lg || x.image, x.track_name)}
+      <h3>${esc(kind === "artist" ? x.artist_name : x.track_name)}</h3><p>${kind === "artist" ? fmt(x.tracks) + " songs played" : esc(x.artist_name)}</p>
+      <div class="reveal"><b data-n="${i}">?</b><div class="meter"><i data-m="${i}"></i></div></div></div>`;
+  STAGE().innerHTML = `<div class="game"><div class="p-kicker">Head to Head</div><h1>Which got more of your ears?</h1>
+    <p class="sub2">All-time streams. Click a side or use ← →.</p>
+    <div class="scorebar"><div><b>${H.streak}</b>streak</div><div class="lives">${[0, 1, 2].map((k) => `<i class="${k >= H.lives ? "lost" : ""}"></i>`).join("")}</div><div><b>${H.best}</b>best</div></div>
+    <div class="h2h" id="h2h">${card(H.pair[0], 0)}${card(H.pair[1], 1)}</div>
+    <div class="fader"><div class="rail"></div><div class="knob" id="knob"></div></div><div class="fader-labels"><span>deck A</span><span>deck B</span></div>
+    <div class="verdict" id="verdict"></div></div>`;
+  $$("[data-pick]").forEach((el) => (el.onclick = () => h2hPick(+el.dataset.pick)));
+}
+async function h2hPick(i) {
+  if (H.locked) return;
+  H.locked = true;
+  $("#h2h").classList.add("locked");
+  $("#knob").style.left = i === 0 ? "0px" : "calc(100% - 44px)";
+  const [x, y] = H.pair, mx = Math.max(x.plays, y.plays), winner = x.plays > y.plays ? 0 : 1, ok = i === winner;
+  H.pair.forEach((p, k) => { countUp($(`[data-n="${k}"]`), p.plays, 900); setTimeout(() => ($(`[data-m="${k}"]`).style.width = (p.plays / mx) * 100 + "%"), 30); });
+  $$(".duel").forEach((el, k) => el.classList.add(k === winner ? "win" : "lose"));
+  H.total++;
+  if (ok) { H.streak++; H.right++; if (H.streak > H.best) { H.best = H.streak; localStorage.setItem("h2hBest", H.best); } }
+  else H.lives--;
+  const pool = ok ? WIN : MISS;
+  $("#verdict").textContent = pool[Math.floor(Math.random() * pool.length)] + (ok ? "" : ` ${fmt(Math.max(x.plays, y.plays))} vs ${fmt(Math.min(x.plays, y.plays))}.`);
+  await sleep(1900);
+  if (P.view !== "h2h") return;
+  if (H.lives <= 0) return h2hOver();
+  h2hRound();
+}
+function h2hOver() {
+  STAGE().scrollTop = 0;
+  STAGE().innerHTML = `<div class="game" style="padding-top:8vh"><div class="p-kicker">Side over</div>
+    <h1 style="font-size:clamp(48px,7vw,96px)">Streak of ${H.streak > 0 ? H.streak : H.right}.</h1>
+    <p class="sub2" style="font-size:18px">You knew your own taste <b>${Math.round((H.right / H.total) * 100)}%</b> of the time across ${H.total} rounds. Best ever: <b>${H.best}</b>.</p>
+    <div class="p-actions" style="justify-content:center"><button class="p-cta" data-game="h2h">↺ Flip it over, play again</button><button class="p-cta ghost" data-game="hub">Back to the crate</button></div></div>`;
+}
+
+/* ── Time Machine ── */
+let T = null;
+async function renderTM() {
+  STAGE().innerHTML = loading("Warming up the time machine…");
+  const [f, tl] = await Promise.all([api("/api/play/firsts?n=5"), api("/api/timeline?range=all&bucket=month")]);
+  if (!f.rounds.length) { STAGE().innerHTML = `<div class="p-empty">Not enough history yet. Your export will unlock this.</div>`; return; }
+  T = { rounds: f.rounds, min: f.min_ts, max: f.max_ts, tl: tl.points, i: 0, score: 0, results: [] };
+  tmRound();
+}
+function tmRound() {
+  const r = T.rounds[T.i];
+  T.guess = (T.min + T.max) / 2;
+  T.locked = false;
+  STAGE().innerHTML = `<div class="game"><div class="p-kicker">Time Machine · round ${T.i + 1} of ${T.rounds.length}</div>
+    <h1>When did you first hear it?</h1><p class="sub2">Drag the needle across your listening history, then lock it in.</p>
+    <div class="tm-song">${art(r.image_lg || r.image, r.track_name)}<div><h3>${esc(r.track_name)}</h3><p>${esc(r.artist_name)} · ${fmt(r.plays)} plays since</p></div></div>
+    <div class="scrub" id="scrub"></div>
+    <div class="tm-context" id="tmctx"></div>
+    <div class="p-actions" style="justify-content:center" id="tmact"><button class="p-cta" id="lock">Drop the needle</button></div>
+    <div class="scorebar" style="margin-top:20px"><div><b id="tmscore">${fmt(T.score)}</b>points</div></div></div>`;
+  STAGE().scrollTop = 0;
+  tmDraw();
+  const sc = $("#scrub");
+  const setFromEvent = (e) => {
+    if (T.locked) return;
+    const rc = sc.getBoundingClientRect(), k = Math.max(0, Math.min(1, (e.clientX - rc.left - 12) / (rc.width - 24)));
+    T.guess = T.min + k * (T.max - T.min);
+    tmDraw();
+  };
+  sc.addEventListener("pointerdown", (e) => { sc.setPointerCapture(e.pointerId); setFromEvent(e); });
+  sc.addEventListener("pointermove", (e) => { if (e.buttons) setFromEvent(e); });
+  $("#lock").onclick = tmLock;
+}
+function tmDraw() {
+  const sc = $("#scrub"), W = sc.clientWidth || 900, Hh = sc.clientHeight || 230, pad = 12, top = 34, base = Hh - 30;
+  const x = (ts) => pad + ((ts - T.min) / (T.max - T.min)) * (W - pad * 2);
+  const pts = T.tl, mx = Math.max(1, ...pts.map((p) => p.ms));
+  const px = (i) => pad + (pts.length < 2 ? 0 : (i / (pts.length - 1)) * (W - pad * 2));
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${px(i)},${base - (p.ms / mx) * (base - top)}`).join("");
+  const yrs = [];
+  for (let y = new Date(T.min * 1000).getFullYear() + 1; y <= new Date(T.max * 1000).getFullYear(); y++) yrs.push(y);
+  const r = T.rounds[T.i], gx = x(T.guess), tx = x(r.first_ts);
+  sc.innerHTML = `<svg viewBox="0 0 ${W} ${Hh}">
+    <path d="${line}L${px(pts.length - 1)},${base}L${pad},${base}Z" fill="rgba(242,232,213,.08)"/>
+    <path d="${line}" fill="none" stroke="rgba(242,232,213,.35)" stroke-width="1.5"/>
+    <line x1="${pad}" x2="${W - pad}" y1="${base}" y2="${base}" stroke="rgba(242,232,213,.2)"/>
+    ${yrs.map((y) => { const xx = x(new Date(y, 0, 1) / 1000); return `<line x1="${xx}" x2="${xx}" y1="${base}" y2="${base + 6}" stroke="rgba(242,232,213,.3)"/><text x="${xx}" y="${base + 20}" text-anchor="middle" font-size="11" fill="rgba(242,232,213,.45)">${y}</text>`; }).join("")}
+    ${T.locked ? `<rect x="${Math.min(gx, tx)}" y="${top}" width="${Math.abs(gx - tx)}" height="${base - top}" fill="rgba(255,122,69,.12)"/>
+      <line x1="${tx}" x2="${tx}" y1="${top - 4}" y2="${base}" stroke="var(--good)" stroke-width="2.5"/>` : ""}
+    <line x1="${gx}" x2="${gx}" y1="${top - 4}" y2="${base}" stroke="var(--cream)" stroke-width="2.5"/>
+    <circle cx="${gx}" cy="${base}" r="9" fill="var(--cream)" stroke="#0c0a09" stroke-width="3"/>
+  </svg>
+  <div class="when-label" style="left:${gx}px">${MONTH(T.guess)}</div>
+  ${T.locked ? `<div class="when-label truth" style="left:${tx}px">${dateFmt(r.first_ts, { month: "short", day: "numeric", year: "numeric" })}</div>` : ""}`;
+}
+function tmLock() {
+  if (T.locked) return;
+  T.locked = true;
+  const r = T.rounds[T.i], days = Math.abs(T.guess - r.first_ts) / 86400;
+  const spanDays = (T.max - T.min) / 86400;
+  const pts = Math.round(1000 * Math.exp(-days / Math.max(30, spanDays * 0.15)));
+  T.score += pts;
+  T.results.push({ r, days, pts });
+  tmDraw();
+  countUp($("#tmscore"), T.score, 700);
+  const d = new Date(r.first_ts * 1000);
+  const off = days < 1.5 ? "Same day. Unreal." : days < 45 ? `${Math.round(days)} days off.` : days < 500 ? `${(days / 30.4).toFixed(1)} months off.` : `${(days / 365).toFixed(1)} years off.`;
+  $("#tmctx").innerHTML = `<div class="points">+${fmt(pts)}</div><div>${off} You first heard it on <b>${d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b> at <b>${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</b>${r.before ? `, right after <b>${esc(r.before.track_name)}</b> by ${esc(r.before.artist_name)}` : ""}.</div>`;
+  const last = T.i === T.rounds.length - 1;
+  $("#tmact").innerHTML = `<button class="p-cta" id="tmnext">${last ? "See your score" : "Next song →"}</button>`;
+  $("#tmnext").onclick = () => { if (last) tmOver(); else { T.i++; tmRound(); } };
+}
+function tmOver() {
+  STAGE().scrollTop = 0;
+  const max = T.rounds.length * 1000, k = T.score / max;
+  const rank = k > 0.85 ? "Human scrobbler" : k > 0.6 ? "Sharp memory" : k > 0.35 ? "Rough idea" : "Living in the moment";
+  const best = +localStorage.getItem("tmBest") || 0;
+  if (T.score > best) localStorage.setItem("tmBest", T.score);
+  STAGE().innerHTML = `<div class="game" style="padding-top:5vh"><div class="p-kicker">Time Machine · final score</div>
+    <h1 style="font-size:clamp(56px,8vw,110px)">${fmt(T.score)}<span style="font-size:.35em;opacity:.5"> / ${fmt(max)}</span></h1>
+    <p class="sub2" style="font-size:20px;font-family:var(--serif);font-style:italic">${rank}${T.score > best ? " · new best" : best ? ` · best ${fmt(best)}` : ""}</p>
+    <div style="max-width:620px;margin:0 auto 24px;text-align:left">${T.results.map((x, i) => `
+      <div class="p-row"><span class="n">${i + 1}</span>${art(x.r.image, x.r.track_name)}<div style="min-width:0"><div class="t1">${esc(x.r.track_name)}</div><div class="t2">first heard ${dateFmt(x.r.first_ts)} · ${x.days < 45 ? Math.round(x.days) + " days" : (x.days / 30.4).toFixed(1) + " months"} off</div></div><b>+${fmt(x.pts)}</b></div>`).join("")}</div>
+    <div class="p-actions" style="justify-content:center"><button class="p-cta" data-game="tm">↺ New songs</button><button class="p-cta ghost" data-game="hub">Back to the crate</button></div></div>`;
+}
+
+/* ── Listener Card ── */
+const AXES = [["night", "Night owl"], ["loyal", "Loyalty"], ["explore", "Exploration"], ["repeat", "Repeat"], ["patient", "Patience"], ["weekend", "Weekends"]];
+function smoothPath(pts) {
+  const n = pts.length;
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 0; i < n; i++) {
+    const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
+    d += ` C${p1[0] + (p2[0] - p0[0]) / 6},${p1[1] + (p2[1] - p0[1]) / 6} ${p2[0] - (p3[0] - p1[0]) / 6},${p2[1] - (p3[1] - p1[1]) / 6} ${p2[0]},${p2[1]}`;
+  }
+  return d + "Z";
+}
+function cardSVG(p, label) {
+  const seed = p.name + label, c = pal(seed), cx = 375, cy = 480, R = 150;
+  const num = String(hashHue(seed + "n") * 27 % 9999).padStart(4, "0");
+  const rar = { Common: "#9aa0a6", Uncommon: "#4fd18b", Rare: "#59a8ff", Epic: "#c77dff", Legendary: "#ffb636" }[p.rarity];
+  const ang = (i) => (i / AXES.length) * Math.PI * 2 - Math.PI / 2;
+  const blob = AXES.map(([k], i) => { const v = p.axes[k] == null ? 0.3 : Math.max(0.1, p.axes[k]); return [cx + Math.cos(ang(i)) * R * v, cy + Math.sin(ang(i)) * R * v]; });
+  const ring = (f) => AXES.map((_, i) => `${cx + Math.cos(ang(i)) * R * f},${cy + Math.sin(ang(i)) * R * f}`).join(" ");
+  const nameLines = wrap(p.name, 15);
+  const stat = (x, lab, val) => `<g transform="translate(${x},752)"><rect width="150" height="78" rx="14" fill="#fff" fill-opacity=".06"/>
+      <text x="16" y="30" font-family="${SANS}" font-size="12" letter-spacing="1.5" fill="${c.cream}" fill-opacity=".55">${lab}</text>
+      <text x="16" y="62" font-family="${SERIF}" font-size="28" fill="${c.cream}">${esc(val)}</text></g>`;
+  const obs = p.obsession ? `“${trunc(p.obsession.track_name, 24)}” ×${p.obsession.n} in one week` : "—";
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="750" height="1050" viewBox="0 0 750 1050">
+    <defs>
+      <linearGradient id="cbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c.b}"/><stop offset=".6" stop-color="${c.d}"/><stop offset="1" stop-color="#0c0a09"/></linearGradient>
+      <linearGradient id="holo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff8ad8"/><stop offset=".25" stop-color="#ffd76e"/><stop offset=".5" stop-color="#7cf0ff"/><stop offset=".75" stop-color="#b28bff"/><stop offset="1" stop-color="#ff8ad8"/></linearGradient>
+      <radialGradient id="glow" cx=".5" cy=".46" r=".45"><stop offset="0" stop-color="${c.a}" stop-opacity=".35"/><stop offset="1" stop-color="${c.a}" stop-opacity="0"/></radialGradient>
+    </defs>
+    <rect width="750" height="1050" rx="40" fill="url(#holo)"/>
+    <rect x="14" y="14" width="722" height="1022" rx="30" fill="url(#cbg)"/>
+    <rect x="14" y="14" width="722" height="1022" rx="30" fill="url(#glow)"/>
+    <text x="54" y="78" font-family="${SANS}" font-size="13" font-weight="700" letter-spacing="3.5" fill="${c.cream}" fill-opacity=".6">LISTENER CARD · ${esc(label.toUpperCase())}</text>
+    <rect x="${696 - (p.rarity.length * 11 + 34)}" y="54" width="${p.rarity.length * 11 + 34}" height="34" rx="17" fill="${rar}" fill-opacity=".18" stroke="${rar}"/>
+    <text x="${696 - (p.rarity.length * 11 + 34) / 2}" y="77" text-anchor="middle" font-family="${SANS}" font-size="13" font-weight="800" letter-spacing="2" fill="${rar}">${p.rarity.toUpperCase()}</text>
+    <text font-family="${SERIF}" font-size="62" letter-spacing="-2" fill="${c.cream}">${nameLines.map((l, i) => `<tspan x="54" y="${158 + i * 64}">${esc(l)}</tspan>`).join("")}</text>
+    <text x="54" y="${158 + nameLines.length * 64 - 14}" font-family="${SERIF}" font-style="italic" font-size="22" fill="${c.cream}" fill-opacity=".7">${esc(p.blurb)}</text>
+    ${[0.33, 0.66, 1].map((f) => `<polygon points="${ring(f)}" fill="none" stroke="${c.cream}" stroke-opacity="${f === 1 ? 0.25 : 0.12}"/>`).join("")}
+    ${AXES.map((_, i) => `<line x1="${cx}" y1="${cy}" x2="${cx + Math.cos(ang(i)) * R}" y2="${cy + Math.sin(ang(i)) * R}" stroke="${c.cream}" stroke-opacity=".12"/>`).join("")}
+    <path d="${smoothPath(blob)}" fill="${c.a}" fill-opacity=".55" stroke="${c.cream}" stroke-width="2.5"/>
+    ${AXES.map(([k, lab], i) => { const lx = cx + Math.cos(ang(i)) * (R + 34), ly = cy + Math.sin(ang(i)) * (R + 34) + 5; return `<text x="${lx}" y="${ly}" text-anchor="middle" font-family="${SANS}" font-size="14" font-weight="${k === p.primary ? 800 : 500}" fill="${k === p.primary ? c.a : c.cream}" fill-opacity="${k === p.primary ? 1 : 0.65}">${lab}${p.axes[k] == null ? "?" : ""}</text>`; }).join("")}
+    ${stat(54, "RUNTIME", fmt(p.hours) + " h")}${stat(220, "STREAMS", fmt(p.plays))}${stat(386, "ARTISTS", fmt(p.artists))}${stat(552, "PEAK HOUR", p.peak_hour == null ? "—" : hourLabel(p.peak_hour))}
+    <text x="54" y="882" font-family="${SANS}" font-size="12" letter-spacing="2" fill="${c.cream}" fill-opacity=".5">SIGNATURE ARTIST</text>
+    <text x="54" y="910" font-family="${SERIF}" font-size="24" fill="${c.cream}">${esc(trunc(p.top_artist || "—", 30))}</text>
+    <text x="54" y="950" font-family="${SANS}" font-size="12" letter-spacing="2" fill="${c.cream}" fill-opacity=".5">SIGNATURE MOVE</text>
+    <text x="54" y="978" font-family="${SERIF}" font-size="24" fill="${c.cream}">${esc(obs)}</text>
+    <text x="696" y="1006" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="22" fill="${c.cream}" fill-opacity=".8">encore</text>
+    <text x="54" y="1006" font-family="Menlo, monospace" font-size="13" fill="${c.cream}" fill-opacity=".45">No. ${num} · ${esc(trunc(userName(), 22))}</text>
+  </svg>`;
+}
+async function renderCard() {
+  STAGE().innerHTML = loading("Printing your card…");
+  const p = await api(`/api/play/profile?${rangeQS(P.range)}`);
+  if (p.empty) { STAGE().innerHTML = `<div class="p-empty">No listening in this period. ${rangeChips()}</div>`; return; }
+  const label = rangeLabel(P.range), svg = cardSVG(p, label);
+  downloads.card = [svg, 1500, 2100, `encore-listener-card-${label}.png`.replace(/\s+/g, "-")];
+  const rows = AXES.filter(([k]) => p.axes[k] != null).sort((a, b) => p.axes[b[0]] - p.axes[a[0]]);
+  STAGE().innerHTML = `<div class="lc-wrap"><div class="lc" id="lc">${svg}<div class="holo"></div><div class="glare"></div></div>
+    <div class="lc-info"><div class="p-kicker">Your listener card · ${esc(label)}</div><h1>${esc(p.name)}</h1>
+      <div class="say" style="color:rgba(242,232,213,.7);font-size:17px">${esc(p.blurb)} Rarity is based on hours listened: <b>${p.rarity}</b> at ${fmt(p.hours)} h.</div>
+      <div class="axes-list">${rows.map(([k, lab], i) => `<div class="axis-row ${i === 0 ? "lead" : ""}"><span>${lab}</span><span class="b"><i style="width:${p.axes[k] * 100}%"></i></span><span>${Math.round(p.axes[k] * 100)}</span></div>`).join("")}
+      ${p.axes.patient == null ? `<div class="say" style="font-size:12.5px;opacity:.55">Patience unlocks when you import your Spotify export (it has skip data).</div>` : ""}</div>
+      ${rangeChips()}
+      <div class="p-actions">${dlButton("card", "Save card")}<button class="p-cta ghost" data-game="hub">Back to the crate</button></div>
+    </div></div>`;
+  const lc = $("#lc");
+  lc.addEventListener("pointermove", (e) => {
+    const r = lc.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    lc.style.transform = `perspective(900px) rotateY(${(x - 0.5) * 18}deg) rotateX(${(0.5 - y) * 18}deg)`;
+    lc.style.setProperty("--hx", x * 100 + "%"); lc.style.setProperty("--hy", y * 100 + "%");
+    lc.style.setProperty("--gx", x * 100 + "%"); lc.style.setProperty("--gy", y * 100 + "%");
+  });
+  lc.addEventListener("pointerleave", () => (lc.style.transform = ""));
+}
+
+/* ── wiring ── */
+$("#playBtn").onclick = () => openPlay();
+$("#pClose").onclick = closePlay;
+$("#pBack").onclick = () => show("hub");
+PLAY.addEventListener("click", (e) => {
+  const g = e.target.closest("[data-game]");
+  if (g) return show(g.dataset.game);
+  const pr = e.target.closest("[data-prange]");
+  if (pr) { P.range = pr.dataset.prange; return show(P.view === "card" ? "card" : "hub"); }
+  const dl = e.target.closest("[data-dl]");
+  if (dl && downloads[dl.dataset.dl]) downloadSVG(...downloads[dl.dataset.dl]);
+});
+document.addEventListener("keydown", (e) => {
+  if (PLAY.hidden) return;
+  if (e.key === "Escape") { e.stopImmediatePropagation(); P.view === "hub" ? closePlay() : show("hub"); return; }
+  if (story && (e.key === "ArrowRight" || e.key === " ")) { e.preventDefault(); story.step(1); }
+  if (story && e.key === "ArrowLeft") story.step(-1);
+  if (P.view === "h2h" && H && !H.locked && (e.key === "ArrowLeft" || e.key === "ArrowRight")) h2hPick(e.key === "ArrowLeft" ? 0 : 1);
+}, true);
+let prz; addEventListener("resize", () => { clearTimeout(prz); prz = setTimeout(() => { if (P.view === "tm" && T && !PLAY.hidden) tmDraw(); }, 120); });
+if (location.hash === "#play") openPlay();
