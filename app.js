@@ -480,7 +480,13 @@ function renderSync(st) {
   if (st.local) {
     const sp = $("#menu [data-act=spconnect]");
     if (sp) { sp.hidden = !st.can_connect; sp.textContent = st.connected ? "Disconnect Spotify" : "Connect Spotify (invite only)…"; sp.classList.toggle("danger", st.connected); }
-    if (st.connected && ls && ls.error) { el.className = "sync err"; lab.textContent = "Sync issue"; el.title = ls.error; }
+    const lbi = $("#menu [data-act=lb]");
+    if (lbi) { lbi.textContent = st.lb_user ? `Disconnect ListenBrainz (${st.lb_user})` : "Connect ListenBrainz (free, no limit)…"; lbi.classList.toggle("danger", !!st.lb_user); }
+    const lbs = st.lb_sync;
+    if (st.lb_user && !st.connected) {
+      if (lbs && lbs.error) { el.className = "sync err"; lab.textContent = "ListenBrainz issue"; el.title = lbs.error; }
+      else { el.className = "sync live"; lab.textContent = lbs ? `Live via ListenBrainz · ${ago(lbs.at)}` : "Live via ListenBrainz"; el.title = `Syncing ${st.lb_user}'s ListenBrainz listens while encore is open`; }
+    } else if (st.connected && ls && ls.error) { el.className = "sync err"; lab.textContent = "Sync issue"; el.title = ls.error; }
     else if (st.connected) { el.className = "sync live"; lab.textContent = ls ? `Live · synced ${ago(ls.at)}` : "Live · syncing…"; el.title = "Pulls your recent plays from Spotify while encore is open"; }
     else { el.className = "sync live"; lab.textContent = st.demo ? "Demo data" : "On this device"; el.title = "Your listening history stays in this browser"; }
   }
@@ -579,6 +585,20 @@ $("#paletteInput").addEventListener("keydown", (e) => {
   } else if (e.key === "Enter") choosePalette(palSel);
 });
 
+/* ── ListenBrainz (friends version) ── */
+addEventListener("encore:lbprogress", (e) => toast(`Pulling your ListenBrainz history… ${fmt(e.detail)} plays so far`, 4000));
+async function connectListenBrainz(user, errEl) {
+  if (errEl) errEl.textContent = "";
+  toast("Checking ListenBrainz…", 4000);
+  try {
+    const r = await api(`/api/local/lb/connect?user=${encodeURIComponent(user || "")}`);
+    toast(r.count ? `Connected ${r.user}: added ${fmt(r.added)} plays from ListenBrainz.`
+      : `Connected ${r.user}. ListenBrainz has no plays yet; make sure Spotify is connected in its settings, then check back in a few minutes.`, 9000);
+    $("#setup").hidden = true;
+    await pollStatus(); loadAll();
+  } catch (e) { if (errEl) errEl.textContent = e.message; else toast(e.message, 7000); }
+}
+
 /* ── install as an app ── */
 let installEvt = null;
 const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -612,6 +632,12 @@ function showLocalSetup(st = S.status || {}) {
       <p>Download <b>my_spotify_data.zip</b> from that email and add it. No need to unzip it.</p>
       <button class="btn primary" id="setupImport">Choose file…</button>
     </div></div>
+    <div class="step"><div class="n">∞</div><div>
+      <h3>Keep it updating with ListenBrainz</h3>
+      <p>Free, with no invite needed. Make a free account at <a href="https://listenbrainz.org" target="_blank" rel="noopener">listenbrainz.org</a>, then in its settings open <b>Connect services → Spotify</b> and turn on listening history. ListenBrainz records every play around the clock, and encore picks them up whenever you open it.</p>
+      <div class="field"><input id="lbUser" placeholder="Your ListenBrainz username" autocomplete="off" spellcheck="false"><button class="btn" id="lbGo">Connect</button></div>
+      <div class="err" id="lbErr"></div>
+    </div></div>
     ${st.can_connect ? `<div class="step"><div class="n">★</div><div>
       <h3>Got an invite? Connect Spotify now</h3>
       <p>If the person who shared encore added your Spotify email to their invite list, you'll see your real top artists and tracks straight away, and your recent plays are saved each time you open encore.</p>
@@ -635,6 +661,7 @@ function showLocalSetup(st = S.status || {}) {
   el.hidden = false;
   $("#setupImport").onclick = () => $("#fileInput").click();
   $("#setupInstall").onclick = installHelp;
+  $("#lbGo").onclick = () => connectListenBrainz($("#lbUser").value, $("#lbErr"));
   if ($("#setupConnect")) $("#setupConnect").onclick = async () => (location.href = (await api("/api/local/spotify/login")).url);
   $("#saveName").onclick = () => { localStorage.setItem("encoreName", $("#lname").value.trim()); toast("Saved"); pollStatus(); };
   $("#tryDemo").onclick = async () => { $("#tryDemo").textContent = "Generating…"; await api("/api/local/demo", { method: "POST" }); el.hidden = true; await pollStatus(); loadAll(); };
@@ -645,7 +672,7 @@ function maybeSetup(st) {
   if (p.get("connected")) toast("Connected to Spotify — pulling your recent plays now.");
   if (p.get("auth_error")) toast("Spotify login didn't complete: " + p.get("auth_error"), 6000);
   if (p.toString()) history.replaceState(null, "", location.pathname);
-  if (st.local) { if (!st.counts.plays && !st.connected) showLocalSetup(st); return; }
+  if (st.local) { if (!st.counts.plays && !st.connected && !st.lb_user) showLocalSetup(st); return; }
   if (st.demo) return;
   if (!st.connected && !(st.counts.plays > 0 && localStorage.getItem("setupSkipped"))) showSetup(st);
 }
@@ -736,6 +763,10 @@ document.addEventListener("click", (e) => {
     $("#menu").hidden = true;
     const a = act.dataset.act;
     if (a === "install") installHelp();
+    if (a === "lb") {
+      if (S.status && S.status.lb_user) { if (confirm("Disconnect ListenBrainz? Plays already saved stay on this device.")) api("/api/local/lb/disconnect", { method: "POST" }).then(() => pollStatus()); }
+      else { const u = prompt("Your ListenBrainz username:"); if (u) connectListenBrainz(u); }
+    }
     if (a === "spconnect") {
       if (S.status && S.status.connected) { if (confirm("Disconnect Spotify? Plays already saved stay on this device.")) api("/api/local/spotify/disconnect", { method: "POST" }).then(() => location.reload()); }
       else api("/api/local/spotify/login").then((r) => (location.href = r.url));
@@ -777,7 +808,7 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   MODE = await detectMode();
   if (MODE === "local") {
     document.body.classList.add("local");
-    $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button>
+    $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button>
       <button data-act="demo">Load demo data</button><button data-act="wipe" class="danger">Delete my data from this device</button>`;
     if ("serviceWorker" in navigator) {
       // when an updated version takes over, reload once so old and new files never mix (skipped on a first-ever visit)
