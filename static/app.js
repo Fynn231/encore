@@ -407,6 +407,24 @@ async function loadFresh() {
   } catch { $("#fresh").hidden = true; }
 }
 
+/* ── Spotify's ranking of you (friends version, connected) ── */
+let spRange = "short_term";
+async function loadSpTop() {
+  const el = $("#spTop");
+  if (MODE !== "local" || !(S.status && S.status.connected)) { el.hidden = true; return; }
+  try {
+    const t = await api(`/api/local/top?range=${spRange}`);
+    if (!t.tracks.length && !t.artists.length) { el.hidden = true; return; }
+    const lab = { short_term: "4 weeks", medium_term: "6 months", long_term: "About a year" };
+    el.innerHTML = `<div class="card-head"><div><h2>Spotify's ranking of you</h2><p class="sub">Straight from Spotify, ranked without play counts. Your export adds the full history.</p></div>
+      <div class="seg small" id="spRange">${Object.entries(lab).map(([k, v]) => `<button data-sp="${k}" class="${k === spRange ? "on" : ""}">${v}</button>`).join("")}</div></div>
+      <div class="grid-2" style="gap:28px"><div>${t.artists.slice(0, 10).map((a, i) => `<div class="row" data-artist-open="${esc(a.artist_name)}"><div class="rank">${i + 1}</div>${art(a.image, a.artist_name, "round")}<div style="min-width:0"><div class="t1">${esc(a.artist_name)}</div><div class="t2">${esc((a.genres || []).join(", "))}</div></div><div></div></div>`).join("")}</div>
+      <div>${t.tracks.slice(0, 10).map((x, i) => `<div class="row" data-track="${esc(x.track_id)}" data-name="${esc(x.track_name)}" data-artist="${esc(x.artist_name)}"><div class="rank">${i + 1}</div>${art(x.image, x.track_name)}<div style="min-width:0"><div class="t1">${esc(x.track_name)}</div><div class="t2">${esc(x.artist_name)}</div></div><div></div></div>`).join("")}</div></div>`;
+    el.hidden = false;
+    $$("[data-sp]", el).forEach((b) => (b.onclick = () => { spRange = b.dataset.sp; loadSpTop(); }));
+  } catch { el.hidden = true; }
+}
+
 /* ── data loading ── */
 async function loadCalendar() {
   const cal = await api(`/api/calendar?year=${S.calYear}`);
@@ -427,7 +445,7 @@ async function loadAll() {
   renderTopArtists(ta.items); renderTopTracks(tt.items); renderAlbums(al.items);
   renderClock(clock.grid); renderSide(ins); renderInsights(ins); renderRecent(rec.items);
   renderCalYears(yrs.years); renderNow();
-  loadFresh();
+  loadFresh(); loadSpTop();
   loadCalendar();
 }
 
@@ -456,7 +474,13 @@ async function pollStatus() {
 function renderSync(st) {
   const el = $("#sync"), lab = $(".sync-label", el);
   const ls = st.last_sync;
-  if (st.local) { el.className = "sync live"; lab.textContent = st.demo ? "Demo data" : "On this device"; el.title = "Your listening history stays in this browser"; }
+  if (st.local) {
+    const sp = $("#menu [data-act=spconnect]");
+    if (sp) { sp.hidden = !st.can_connect; sp.textContent = st.connected ? "Disconnect Spotify" : "Connect Spotify (invite only)…"; sp.classList.toggle("danger", st.connected); }
+    if (st.connected && ls && ls.error) { el.className = "sync err"; lab.textContent = "Sync issue"; el.title = ls.error; }
+    else if (st.connected) { el.className = "sync live"; lab.textContent = ls ? `Live · synced ${ago(ls.at)}` : "Live · syncing…"; el.title = "Pulls your recent plays from Spotify while encore is open"; }
+    else { el.className = "sync live"; lab.textContent = st.demo ? "Demo data" : "On this device"; el.title = "Your listening history stays in this browser"; }
+  }
   else if (st.demo) { el.className = "sync live"; lab.textContent = "Demo data"; }
   else if (!st.connected) { el.className = "sync"; lab.textContent = "Not connected"; }
   else if (ls && ls.error) { el.className = "sync err"; lab.textContent = "Sync issue"; el.title = ls.error; }
@@ -553,7 +577,7 @@ $("#paletteInput").addEventListener("keydown", (e) => {
 });
 
 /* ── setup & import ── */
-function showLocalSetup() {
+function showLocalSetup(st = S.status || {}) {
   const el = $("#setup");
   el.innerHTML = `<div class="setup-box">
     <div class="brand"><span class="disc"></span>encore</div>
@@ -568,6 +592,11 @@ function showLocalSetup() {
       <p>Download <b>my_spotify_data.zip</b> from that email and add it. No need to unzip it.</p>
       <button class="btn primary" id="setupImport">Choose file…</button>
     </div></div>
+    ${st.can_connect ? `<div class="step"><div class="n">★</div><div>
+      <h3>Got an invite? Connect Spotify now</h3>
+      <p>If the person who shared encore added your Spotify email to their invite list, you'll see your real top artists and tracks straight away, and your recent plays are saved each time you open encore.</p>
+      <button class="btn" id="setupConnect">Connect Spotify</button>
+    </div></div>` : ""}
     <div class="step"><div class="n">✎</div><div>
       <h3>Your name, for your record covers</h3>
       <div class="field"><input id="lname" placeholder="e.g. Sam" maxlength="30" value="${esc(localStorage.getItem("encoreName") || "")}"><button class="btn" id="saveName">Save</button></div>
@@ -581,6 +610,7 @@ function showLocalSetup() {
   </div>`;
   el.hidden = false;
   $("#setupImport").onclick = () => $("#fileInput").click();
+  if ($("#setupConnect")) $("#setupConnect").onclick = async () => (location.href = (await api("/api/local/spotify/login")).url);
   $("#saveName").onclick = () => { localStorage.setItem("encoreName", $("#lname").value.trim()); toast("Saved"); pollStatus(); };
   $("#tryDemo").onclick = async () => { $("#tryDemo").textContent = "Generating…"; await api("/api/local/demo", { method: "POST" }); el.hidden = true; await pollStatus(); loadAll(); };
 }
@@ -590,7 +620,7 @@ function maybeSetup(st) {
   if (p.get("connected")) toast("Connected to Spotify — pulling your recent plays now.");
   if (p.get("auth_error")) toast("Spotify login didn't complete: " + p.get("auth_error"), 6000);
   if (p.toString()) history.replaceState(null, "", location.pathname);
-  if (st.local) { if (!st.counts.plays) showLocalSetup(); return; }
+  if (st.local) { if (!st.counts.plays && !st.connected) showLocalSetup(st); return; }
   if (st.demo) return;
   if (!st.connected && !(st.counts.plays > 0 && localStorage.getItem("setupSkipped"))) showSetup(st);
 }
@@ -678,6 +708,10 @@ document.addEventListener("click", (e) => {
   if (act) {
     $("#menu").hidden = true;
     const a = act.dataset.act;
+    if (a === "spconnect") {
+      if (S.status && S.status.connected) { if (confirm("Disconnect Spotify? Plays already saved stay on this device.")) api("/api/local/spotify/disconnect", { method: "POST" }).then(() => location.reload()); }
+      else api("/api/local/spotify/login").then((r) => (location.href = r.url));
+    }
     if (a === "demo") api("/api/local/demo", { method: "POST" }).then(() => { pollStatus(); loadAll(); });
     if (a === "name") { const n = prompt("Name for your record covers:", localStorage.getItem("encoreName") || ""); if (n != null) { localStorage.setItem("encoreName", n.trim()); pollStatus(); } }
     if (a === "wipe" && confirm("Delete all your listening data from this device? You can import your export again any time.")) api("/api/local/wipe", { method: "POST" }).then(() => location.reload());
@@ -715,11 +749,14 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   MODE = await detectMode();
   if (MODE === "local") {
     document.body.classList.add("local");
-    $("#menu").innerHTML = `<button data-act="import">Import Spotify export…</button><button data-act="name">Name on your covers…</button>
+    $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="name">Name on your covers…</button>
       <button data-act="demo">Load demo data</button><button data-act="wipe" class="danger">Delete my data from this device</button>`;
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+    const msg = await Local.callback();
+    if (msg) toast(msg, 7000);
   }
   await pollStatus();
+  if (MODE === "local") Local.startSync();
   await Promise.all([loadAll(), pollNow()]);
   setInterval(pollNow, 5000);
   setInterval(pollStatus, 20000);
