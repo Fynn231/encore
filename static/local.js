@@ -487,7 +487,7 @@ const Local = (() => {
     for (const p of incoming) {
       enrich(p);
       const key = p.k + "@" + p.ts;
-      if (seen.has(key) || (p.src === "api" && (near.get(p.k) || []).some((ts) => Math.abs(ts - p.ts) <= 180))) { dup++; continue; }
+      if (seen.has(key) || (p.src === "api" && (near.get(p.k) || []).some((ts) => Math.abs(ts - p.ts) <= 5))  /* exact same play only: a wider window drops songs on loop */) { dup++; continue; }
       seen.add(key); (near.get(p.k) || near.set(p.k, []).get(p.k)).push(p.ts); plays.push(p); added++;
     }
     // live-synced plays are replaced by the export's version of the same play (it has real listening time & skips)

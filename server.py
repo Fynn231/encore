@@ -268,10 +268,10 @@ def iso_to_ts(s):
 
 def _match(c, p, lo, hi, source_clause):
     if p.get("track_id"):
-        return c.execute(f"SELECT id, source FROM plays WHERE track_id=? AND ts BETWEEN ? AND ? {source_clause} LIMIT 1",
-                         (p["track_id"], p["ts"] - lo, p["ts"] + hi)).fetchone()
-    return c.execute(f"SELECT id, source FROM plays WHERE track_name=? AND artist_name=? AND ts BETWEEN ? AND ? {source_clause} LIMIT 1",
-                     (p["track_name"], p["artist_name"], p["ts"] - lo, p["ts"] + hi)).fetchone()
+        return c.execute(f"SELECT id, source FROM plays WHERE track_id=? AND ts BETWEEN ? AND ? {source_clause} ORDER BY ABS(ts - ?) LIMIT 1",
+                         (p["track_id"], p["ts"] - lo, p["ts"] + hi, p["ts"])).fetchone()
+    return c.execute(f"SELECT id, source FROM plays WHERE track_name=? AND artist_name=? AND ts BETWEEN ? AND ? {source_clause} ORDER BY ABS(ts - ?) LIMIT 1",
+                     (p["track_name"], p["artist_name"], p["ts"] - lo, p["ts"] + hi, p["ts"])).fetchone()
 
 
 def insert_play(c, p):
@@ -281,7 +281,9 @@ def insert_play(c, p):
       if a live API row of the same track is within 3 minutes, the export row replaces it, since
       exports carry the real ms_played, skip, shuffle and device info."""
     if p["source"] == "api":
-        if _match(c, p, 180, 180, ""):
+        # Spotify gives every play an exact timestamp that stays the same on every fetch, so only an
+        # (almost) identical timestamp is the same play. A wider window drops songs played on loop.
+        if _match(c, p, 5, 5, ""):
             return "dup"
     else:
         if not p.get("track_id"):
