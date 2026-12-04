@@ -119,7 +119,7 @@ function rangeChips() {
 const loading = (msg) => `<div class="p-loading">${vinylHTML(null, "load", "spin")}<div>${esc(msg)}</div></div>`;
 const userName = () => (S.status && S.status.user && S.status.user.name) || "you";
 
-async function openPlay(view = "hub") {
+async function openPlay(view = "hub", opts) {
   PLAY.hidden = false;
   document.body.style.overflow = "hidden";
   if (!P.years.length) P.years = (await api("/api/years")).years;
@@ -128,7 +128,7 @@ async function openPlay(view = "hub") {
     P.range = P.years.some((y) => y.year === cy) ? "year:" + cy : "all";
   }
   if (location.hash !== "#play") history.replaceState(null, "", "#play");
-  show(view);
+  show(view, opts);
 }
 function closePlay() {
   stopStory();
@@ -141,11 +141,12 @@ function show(view, opts) {
   P.view = view;
   $("#pBack").hidden = view === "hub";
   STAGE().scrollTop = 0;
-  ({ hub: renderHub, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard })[view](opts);
+  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard })[view](opts);
 }
 
 /* ── hub ── */
 const GAMES = [
+  { id: "rel", title: "New Releases", sub: "A Single every day, an EP every week, an LP every month, and On this day." },
   { id: "liner", title: "Liner Notes", sub: "Your listening for the period, pressed to vinyl, track by track." },
   { id: "disco", title: "Discography", sub: "Every era of your listening history, shelved as albums." },
   { id: "h2h", title: "Head to Head", sub: "Two songs, one crossfader. Which got more of your ears?" },
@@ -160,7 +161,7 @@ function renderHub() {
     ${rangeChips()}
     <div class="crate">${GAMES.map((g) => `
       <button class="sleeve" data-game="${g.id}">
-        <div class="sl">${vinylHTML(null, g.id)}${coverSVG("hub-" + g.id, { title: g.title, subtitle: g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
+        <div class="sl">${vinylHTML(null, g.id)}${coverSVG("hub-" + g.id, { title: g.title, subtitle: g.id === "rel" ? "fresh" : g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
         <h3>${g.title}</h3><p>${g.sub}</p>
       </button>`).join("")}</div>
   </div>`;
@@ -229,7 +230,7 @@ function backSVG({ label, title, tracks, artists, hours, user }) {
     <text x="44" y="96" font-family="${SANS}" font-size="12" letter-spacing="3" font-weight="700" fill="${p.ink}" fill-opacity=".55">${esc(label.toUpperCase())} · A RECORD BY ${esc(trunc(user, 24).toUpperCase())}</text>
     <line x1="44" x2="556" y1="122" y2="122" stroke="${p.ink}" stroke-opacity=".2"/>
     <text x="44" y="156" font-family="${SANS}" font-size="12" letter-spacing="4" font-weight="800" fill="${p.a}">SIDE A</text>
-    <text x="316" y="156" font-family="${SANS}" font-size="12" letter-spacing="4" font-weight="800" fill="${p.a}">SIDE B</text>
+    ${tracks.length > 6 ? `<text x="316" y="156" font-family="${SANS}" font-size="12" letter-spacing="4" font-weight="800" fill="${p.a}">SIDE B</text>` : ""}
     ${tracks.slice(0, 12).map((t, i) => row(t, i, 188 + (i % 6) * 34)).join("")}
     <line x1="44" x2="556" y1="410" y2="410" stroke="${p.ink}" stroke-opacity=".2"/>
     <text font-family="${SERIF}" font-size="15" fill="${p.ink}" fill-opacity=".8">
@@ -566,6 +567,177 @@ async function renderCard() {
     lc.style.setProperty("--gx", x * 100 + "%"); lc.style.setProperty("--gy", y * 100 + "%");
   });
   lc.addEventListener("pointerleave", () => (lc.style.transform = ""));
+}
+
+/* ── New Releases: daily Singles, weekly EPs, monthly LPs, On this day ── */
+const dayName = (iso) => new Date(iso + "T00:00:00").toLocaleDateString(undefined, { weekday: "long" });
+const clockTime = (ts) => new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const durText = (secs) => { const h = Math.floor(secs / 3600), m = Math.round((secs % 3600) / 60); return h ? `${h}h ${m}m` : `${m} min`; };
+const shiftDate = (iso, kind, n) => { const d = new Date(iso + "T00:00:00"); if (kind === "month") d.setMonth(d.getMonth() + n); else d.setDate(d.getDate() + n * (kind === "week" ? 7 : 1)); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const pctVs = (a, b) => (b ? Math.round(((a - b) / b) * 100) : null);
+
+/* 7-inch single sleeve: paper sleeve with a die-cut hole showing the record label */
+function singleSVG(seed, { date = "", a = "", b = "", artist = "", size = 600, cls = "cover" } = {}) {
+  const p = pal(seed), r = rng(seed);
+  const paper = ["#efe4cf", "#e9dcc3", "#f1e9da"][Math.floor(r() * 3)];
+  const stripes = Array.from({ length: 7 }, (_, i) => `<rect x="0" y="${40 + i * 14}" width="600" height="6" fill="${p.a}" opacity="${0.9 - i * 0.11}"/>`).join("");
+  const aLines = wrap(a, 18).slice(0, 2), bLines = wrap(b, 22).slice(0, 1);
+  return `<svg class="${cls}" xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 600 600">
+    <defs><clipPath id="hole${hashHue(seed)}"><circle cx="300" cy="330" r="150"/></clipPath></defs>
+    <rect width="600" height="600" fill="${paper}"/>${stripes}
+    <text x="40" y="178" font-family="${SANS}" font-size="14" font-weight="800" letter-spacing="4" fill="${p.ink}" opacity=".7">${esc(String(date).toUpperCase())}</text>
+    <text x="560" y="178" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="20" fill="${p.ink}">encore</text>
+    <circle cx="300" cy="330" r="150" fill="#141210"/>
+    <g clip-path="url(#hole${hashHue(seed)})">
+      ${Array.from({ length: 12 }, (_, i) => `<circle cx="300" cy="330" r="${150 - i * 4}" fill="none" stroke="#2a2622" stroke-width="1"/>`).join("")}
+      <circle cx="300" cy="330" r="100" fill="${p.a}"/>
+      <circle cx="300" cy="330" r="100" fill="none" stroke="${p.ink}" stroke-opacity=".25" stroke-width="2"/>
+      <text text-anchor="middle" font-family="${SERIF}" font-size="20" fill="${p.ink}">${aLines.map((l, i) => `<tspan x="300" y="${(aLines.length > 1 ? 272 : 292) + i * 22}">${esc(l)}</tspan>`).join("")}</text>
+      <text x="300" y="376" text-anchor="middle" font-family="${SANS}" font-size="11" letter-spacing="1.5" fill="${p.ink}" opacity=".75">${esc(trunc(artist, 26).toUpperCase())}</text>
+      <circle cx="300" cy="330" r="17" fill="${paper}"/>
+      <text x="300" y="400" text-anchor="middle" font-family="${SANS}" font-size="10" font-weight="800" letter-spacing="2" fill="${p.ink}" opacity=".6">A · 45 RPM</text>
+    </g>
+    <text x="40" y="548" font-family="${SANS}" font-size="12" font-weight="700" letter-spacing="3" fill="${p.ink}" opacity=".55">B-SIDE</text>
+    <text x="40" y="572" font-family="${SERIF}" font-size="20" fill="${p.ink}">${esc(bLines[0] || "—")}</text>
+    <text x="560" y="572" text-anchor="end" font-family="${SANS}" font-size="12" font-weight="800" letter-spacing="3" fill="${p.ink}" opacity=".55">DAILY SINGLE</text>
+  </svg>`;
+}
+
+async function renderRel() {
+  STAGE().innerHTML = loading("Checking the new releases wall…");
+  const r = await api("/api/play/releases");
+  if (!r.days.length && !r.months.length) { STAGE().innerHTML = `<div class="p-empty">No releases yet. Listen to something and check back.</div>`; return; }
+  const day0 = r.days[0], wk0 = r.weeks[0];
+  const isToday = day0 && day0.date === r.today;
+  const sleeve = (kind, x) => {
+    const seed = kind + x.date, top = x.top || {};
+    const svg = kind === "day" ? singleSVG(seed, { date: x.label, a: top.track_name || "", artist: top.artist_name || "", b: "" })
+      : coverSVG(seed, { title: kind === "week" ? x.label.replace("Week of ", "Week of ") : x.label, subtitle: kind === "week" ? "EP" : "LP" });
+    return `<button class="sleeve rel-${kind}" data-rel="${kind}" data-date="${x.date}" data-from="${x.from}" data-to="${x.to}" data-label="${esc(x.label)}">
+      <div class="sl">${vinylHTML(top.image, seed)}${svg}</div>
+      <div class="yr">${fmtMin(x.ms)} min · ${fmt(x.plays)} streams</div><h3>${esc(kind === "day" ? x.label.split(",")[0] + (x.date === r.today ? " (today)" : "") : x.label)}</h3>
+      <p>${top.track_name ? esc(trunc(top.track_name, 30)) : ""}</p></button>`;
+  };
+  STAGE().innerHTML = `<div class="disco rel">
+    <div class="p-kicker">New releases</div><h1>Fresh off the press.</h1>
+    <p class="say" style="color:rgba(242,232,213,.6);margin:0 0 26px">Every day you listen gets pressed as a Single, every week as an EP, every month as an LP.</p>
+    <div class="featured">
+      ${day0 ? `<button class="feat" data-rel="day" data-date="${day0.date}"><div class="feat-art">${singleSVG("day" + day0.date, { date: day0.label, a: (day0.top || {}).track_name || "", artist: (day0.top || {}).artist_name || "" })}</div>
+        <div><div class="p-kicker">${isToday ? "Today's single" : "Latest single"}</div><h2>${esc((day0.top || {}).track_name || day0.label)}</h2><p>${esc(day0.label)} · ${fmtMin(day0.ms)} min</p></div></button>` : ""}
+      ${wk0 ? `<button class="feat" data-rel="week" data-date="${wk0.date}"><div class="feat-art">${coverSVG("week" + wk0.date, { title: wk0.label, subtitle: "EP" })}</div>
+        <div><div class="p-kicker">This week's EP</div><h2>${esc(wk0.label)}</h2><p>${fmtMin(wk0.ms)} min so far</p></div></button>` : ""}
+      ${r.on_this_day_years.length ? `<button class="feat otd" data-rel="otd"><div class="feat-art otd-stack">${r.on_this_day_years.slice(0, 3).map((y, i) => `<div class="vinyl" style="transform:translateX(${i * 18}%) rotate(${i * 25}deg)"><div class="label" style="background:${pal("otd" + y).a}"></div></div>`).join("")}</div>
+        <div><div class="p-kicker">On this day</div><h2>${new Date().toLocaleDateString(undefined, { month: "long", day: "numeric" })}, ${r.on_this_day_years.length} year${r.on_this_day_years.length > 1 ? "s" : ""} back</h2><p>What you were playing in ${r.on_this_day_years.slice(0, 3).join(", ")}</p></div></button>` : ""}
+    </div>
+    <h2 class="shelf-title">Singles</h2><div class="shelf small">${r.days.map((x) => sleeve("day", x)).join("")}</div>
+    <h2 class="shelf-title">EPs</h2><div class="shelf small">${r.weeks.map((x) => sleeve("week", x)).join("")}</div>
+    <h2 class="shelf-title">LPs</h2><div class="shelf small">${r.months.map((x) => sleeve("month", x)).join("")}</div>
+  </div>`;
+  $$("[data-rel]", STAGE()).forEach((el) => (el.onclick = () => {
+    const k = el.dataset.rel;
+    if (k === "otd") return show("otd");
+    if (k === "month") return show("liner", { range: { from: +el.dataset.from, to: +el.dataset.to }, label: el.dataset.label });
+    show(k === "day" ? "single" : "ep", { date: el.dataset.date });
+  }));
+}
+
+function navButtons(kind, date) {
+  return `<button class="p-cta ghost" data-wnav="${kind}" data-date="${shiftDate(date, kind, -1)}">← Previous ${kind}</button>
+    <button class="p-cta ghost" data-wnav="${kind}" data-date="${shiftDate(date, kind, 1)}">Next ${kind} →</button>
+    <button class="p-cta ghost" data-game="rel">All releases</button>`;
+}
+function bindNav(sc) {
+  $$("[data-wnav]", sc).forEach((b) => (b.onclick = () => show(b.dataset.wnav === "day" ? "single" : "ep", { date: b.dataset.date })));
+}
+
+async function renderSingle(opts = {}) {
+  STAGE().innerHTML = loading("Cutting your single…");
+  const w = await api(`/api/play/wrap?kind=day${opts.date ? "&date=" + opts.date : ""}`);
+  if (w.empty) {
+    STAGE().innerHTML = `<div class="p-empty"><div class="p-kicker">${esc(w.label)}</div><h2 class="serif" style="font-size:40px;font-weight:500;margin:10px 0">Silence. A rest is music too.</h2>
+      <div class="p-actions" style="justify-content:center">${navButtons("day", w.date)}</div></div>`;
+    bindNav(STAGE()); return;
+  }
+  const A = w.a_side, B = w.b_side, seed = "day" + w.date, vs = pctVs(w.ms, w.prev.ms);
+  const svg = singleSVG(seed, { date: w.label, a: A.track_name, artist: A.artist_name, b: B ? B.track_name : "" });
+  downloads.single = [svg, 1200, 1200, `encore-single-${w.date}.png`];
+  const hourBars = w.hours.map((v) => `<i style="height:${Math.max(2, (v / Math.max(...w.hours)) * 100)}%"></i>`).join("");
+  const scenes = [
+    { dur: 3200, html: `<div class="pressing">${vinylHTML(A.image_lg || A.image, seed, "spin seven")}<div class="p-kicker">${esc(w.label)} · pressing at 45 RPM</div></div>` },
+    { html: `<div class="track-one">${vinylHTML(A.image_lg || A.image, A.track_name, "spin")}<div><div class="p-kicker">Side A</div><h2 class="big">${esc(A.track_name)}</h2>
+      <div class="say">by <b>${esc(A.artist_name)}</b>. Played <b>${fmt(A.plays)} time${A.plays === 1 ? "" : "s"}</b> today, ${fmtHours(A.ms)} in all.
+      ${w.first.track_name === A.track_name ? ` It opened your day at <b>${clockTime(w.first.ts)}</b>.` : ` First up today was <b>${esc(w.first.track_name)}</b> at ${clockTime(w.first.ts)}.`}</div></div></div>` },
+  ];
+  if (B) scenes.push({ html: `<div class="track-one flip">${vinylHTML(B.image_lg || B.image, B.track_name, "spin")}<div><div class="p-kicker">Side B${w.b_side_new ? " · fresh pressing" : ""}</div><h2 class="big">${esc(B.track_name)}</h2>
+      <div class="say">by <b>${esc(B.artist_name)}</b>. ${w.b_side_new ? `The first time you'd <b>ever</b> heard it, and you went back ${B.plays > 1 ? `<b>${B.plays} times</b>` : "for it"}.` : `The runner-up, with <b>${fmt(B.plays)} plays</b>.`}</div></div></div>` });
+  scenes.push({ html: `<div class="p-kicker">The day in grooves</div><div class="counter"><span id="cnt">0</span><small>minutes</small></div>
+      <div class="say" style="margin-top:12px"><b>${fmt(w.plays)}</b> songs from <b>${fmt(w.artists)}</b> artists${vs != null ? `, ${vs >= 0 ? `<b>${vs}% more</b> than` : `<b>${-vs}% less</b> than`} yesterday` : ""}.
+      Longest session: <b>${durText(w.session.secs)}</b>${w.session.start ? ` from ${clockTime(w.session.start)}` : ""}.</div>
+      <div class="daybars">${hourBars}</div><div class="daybars-l"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>`,
+    after: (sc) => countUp($("#cnt", sc), w.ms / 60000) });
+  scenes.push({ html: `<div class="backcover"><div>${svg}</div><div><div class="p-kicker">Run-out groove</div>
+      <h2 class="big" style="font-size:clamp(32px,4vw,56px)">Signed off with “${esc(trunc(w.last.track_name, 34))}”</h2>
+      <div class="say">by ${esc(w.last.artist_name)}, at ${clockTime(w.last.ts)}.${w.new_artist_count ? ` New today: ${w.new_artists.slice(0, 3).map(esc).join(", ")}.` : ""}</div>
+      <div class="p-actions">${dlButton("single", "Save single")}${navButtons("day", w.date)}</div></div></div>`, after: bindNav });
+  runStory(scenes);
+}
+
+function epTitle(w) {
+  const t = w.a_side.track_name, a = w.top_artists[0].artist_name;
+  const opts = [`“${trunc(t, 22)}” EP`, `${trunc(a, 20)} Week`, `Seven Days of ${trunc(a, 18)}`, `The ${dayName(w.days.reduce((x, y) => (y.ms > x.ms ? y : x)).d)} Sessions`];
+  return opts[Math.floor(rng("ep" + w.date)() * opts.length)];
+}
+async function renderEP(opts = {}) {
+  STAGE().innerHTML = loading("Pressing your EP…");
+  const w = await api(`/api/play/wrap?kind=week${opts.date ? "&date=" + opts.date : ""}`);
+  if (w.empty) {
+    STAGE().innerHTML = `<div class="p-empty"><div class="p-kicker">${esc(w.label)}</div><h2 class="serif" style="font-size:40px;font-weight:500;margin:10px 0">A quiet week. Nothing pressed.</h2>
+      <div class="p-actions" style="justify-content:center">${navButtons("week", w.date)}</div></div>`;
+    bindNav(STAGE()); return;
+  }
+  const seed = "week" + w.date, title = epTitle(w), vs = pctVs(w.ms, w.prev.ms), head = w.top_artists[0];
+  const cover = coverSVG(seed, { title, subtitle: "EP · " + w.label.replace("Week of ", "") });
+  const back = backSVG({ label: w.label, title, tracks: w.top_tracks.slice(0, 5), artists: w.top_artists, hours: w.ms / 3.6e6, user: userName() });
+  downloads.epf = [cover, 1200, 1200, `encore-ep-${w.date}-front.png`];
+  downloads.epb = [back, 1200, 1200, `encore-ep-${w.date}-back.png`];
+  const start = new Date(w.date + "T00:00:00");
+  const week = Array.from({ length: 7 }, (_, i) => { const d = new Date(start); d.setDate(d.getDate() + i); const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; return { k, ms: (w.days.find((x) => x.d === k) || {}).ms || 0 }; });
+  const mx = Math.max(1, ...week.map((x) => x.ms)), bestDay = week.reduce((x, y) => (y.ms > x.ms ? y : x));
+  const scenes = [
+    { html: `<div class="cover-reveal"><div class="sl">${vinylHTML(w.a_side.image_lg || w.a_side.image, seed, "spin")}${cover}</div>
+      <div><div class="p-kicker">This week's EP · ${esc(w.label)}</div><h2 class="big">${esc(title)}</h2><div class="say">Five tracks, pressed from ${fmt(w.plays)} streams.</div></div></div>` },
+    { html: `<div class="p-kicker">Runtime</div><div class="counter"><span id="cnt">0</span><small>minutes</small></div>
+      <div class="say" style="margin-top:12px">${vs != null ? `${vs >= 0 ? `<b>${vs}% more</b>` : `<b>${-vs}% less</b>`} than last week. ` : ""}Your heaviest day was <b>${dayName(bestDay.k)}</b> with ${fmtMin(bestDay.ms)} minutes.</div>
+      <div class="weekbars">${week.map((d, i) => `<div><i style="height:${Math.max(3, (d.ms / mx) * 100)}%" class="${d === bestDay ? "best" : ""}"></i><span>${DAY[i]}</span></div>`).join("")}</div>`,
+      after: (sc) => countUp($("#cnt", sc), w.ms / 60000) },
+    { html: `<div class="p-kicker">Tracklist</div><h2 class="big" style="font-size:clamp(34px,4.4vw,60px)">Five tracks, worn in.</h2><div class="ep-list">${w.top_tracks.slice(0, 5).map((t, i) => `
+      <div class="p-row" style="animation:sceneIn .5s ${i * 120}ms backwards"><span class="n">A${i + 1}</span>${art(t.image, t.track_name)}<div style="min-width:0;text-align:left"><div class="t1">${esc(t.track_name)}</div><div class="t2">${esc(t.artist_name)}</div></div><span class="t2">×${t.plays}</span></div>`).join("")}</div>` },
+    { html: `<div class="two"><div>${art(head.image, head.artist_name, "round headliner")}</div><div><div class="p-kicker">Headliner</div><h2 class="big">${esc(head.artist_name)}</h2>
+      <div class="say"><b>${fmt(head.plays)} streams</b>, ${Math.round((head.plays / Math.max(1, w.plays)) * 100)}% of your week.</div></div></div>` },
+    { html: `<div class="p-kicker">New signings</div><h2 class="big">${w.new_artist_count ? `<em>${w.new_artist_count}</em> new artist${w.new_artist_count > 1 ? "s" : ""} this week.` : "No new artists. A creature of habit."}</h2>
+      <div class="say">${fmt(w.new_tracks)} song${w.new_tracks === 1 ? "" : "s"} you'd never played before${w.new_artist_count ? `, including music from ${w.new_artists.slice(0, 4).map((a) => `<b>${esc(a)}</b>`).join(", ")}` : ""}.</div>` },
+    { html: `<div class="backcover"><div>${cover}</div><div>${back}</div></div>
+      <div class="p-actions">${dlButton("epf", "Front")}${dlButton("epb", "Back")}${navButtons("week", w.date)}</div>`, after: bindNav },
+  ];
+  runStory(scenes);
+}
+
+async function renderOTD() {
+  STAGE().innerHTML = loading("Digging through the archive…");
+  const r = await api("/api/play/onthisday");
+  const d = new Date(r.date + "T00:00:00").toLocaleDateString(undefined, { month: "long", day: "numeric" });
+  if (!r.years.length) { STAGE().innerHTML = `<div class="p-empty">Nothing from ${d} in earlier years yet. Your export will fill this in.</div>`; return; }
+  STAGE().innerHTML = `<div class="disco"><div class="p-kicker">On this day</div><h1>${d}, through the years</h1>
+    <div class="otd-list">${r.years.map((y, i) => { const t = y.tracks[0]; return `
+      <div class="otd-year" style="animation:sceneIn .6s ${i * 150}ms backwards">
+        <div class="otd-when"><b>${y.years_ago}</b><span>year${y.years_ago > 1 ? "s" : ""} ago</span><em>${y.year}</em></div>
+        ${vinylHTML(t.image, t.track_name + y.year, "otd-vinyl")}
+        <div class="otd-body"><h2>${esc(t.track_name)}</h2><p class="t2">${esc(t.artist_name)} · your top song that day</p>
+          <div class="say">${fmtMin(y.ms)} minutes that day.${y.week_obsession && y.week_obsession.n > 3 ? ` That week you were obsessed with <b>${esc(y.week_obsession.track_name)}</b> (${y.week_obsession.n} plays).` : ""}
+          ${y.still_playing ? ` You've still played it <b>${y.still_playing} time${y.still_playing > 1 ? "s" : ""}</b> this month.` : ` You haven't played it in the last month. Maybe today?`}</div>
+          ${y.tracks.length > 1 ? `<p class="t2" style="margin-top:8px">Also: ${y.tracks.slice(1).map((x) => esc(x.track_name)).join(" · ")}</p>` : ""}</div>
+      </div>`; }).join("")}</div>
+    <div class="p-actions" style="margin-top:26px"><button class="p-cta ghost" data-game="rel">All releases</button></div></div>`;
 }
 
 /* ── wiring ── */

@@ -56,6 +56,8 @@ If your Mac is asleep or off for more than about 2 hours of nonstop listening (a
 
 Click **▶ Play** at the top of the dashboard:
 
+- **New Releases**: every day you listen becomes a 7-inch **Single** (A-side, B-side, the day in grooves, the song you signed off with). Every week becomes an **EP**, and every month an **LP** (Liner Notes for that month). **On this day** shows what you played on today's date in earlier years. The newest ones also appear on the dashboard under *Fresh pressings*.
+
 - **Liner Notes**: any period as a vinyl record. It plays as a story: runtime counted in LPs, Side A Track 1, a liner-notes credits list, a "recorded at" listening clock, new signings, and a hidden track. It ends with a front and back cover you can save as PNGs.
 - **Discography**: your history split into eras automatically, shelved as albums. Any era can be played as Liner Notes.
 - **Head to Head**: which of two songs or artists got more of your plays. Pick with the crossfader, 3 lives, and pairs get closer as your streak grows.
