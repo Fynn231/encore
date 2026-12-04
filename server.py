@@ -1276,6 +1276,8 @@ class Handler(BaseHTTPRequestHandler):
                 full = os.path.join(STATIC, "index.html")
             with open(full, "rb") as fh:
                 self.send(200, fh.read(), MIME.get(os.path.splitext(full)[1], "application/octet-stream"))
+        except (BrokenPipeError, ConnectionResetError):
+            return  # the browser went away mid-reply; nothing to do
         except SpotifyError as e:
             self.send(502, {"error": str(e)})
         except Exception as e:
