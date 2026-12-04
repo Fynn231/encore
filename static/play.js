@@ -109,11 +109,12 @@ const rangeQS = (r) => (typeof r === "string" ? "range=" + encodeURIComponent(r)
 function rangeLabel(r) {
   if (typeof r !== "string") return r.label || "Era";
   if (r === "all") return "Lifetime";
+  if (r.startsWith("wrapped:")) return "Wrapped " + r.slice(8);
   if (r.startsWith("year:")) return r.slice(5);
   return { "1y": "Past Year", "6m": "Past 6 Months", "4w": "Past 4 Weeks" }[r] || r;
 }
 function rangeChips() {
-  const opts = [...P.years.slice().reverse().map((y) => "year:" + y.year), "1y", "6m", "all"];
+  const opts = [wrappedRange(), ...P.years.slice().reverse().map((y) => "year:" + y.year), "1y", "6m", "all"];
   return `<div class="p-ranges">${opts.map((o) => `<button data-prange="${o}" class="${o === P.range ? "on" : ""}">${rangeLabel(o)}</button>`).join("")}</div>`;
 }
 const loading = (msg) => `<div class="p-loading">${vinylHTML(null, "load", "spin")}<div>${esc(msg)}</div></div>`;
@@ -267,7 +268,7 @@ async function renderLiner(opts = {}) {
   const back = backSVG({ label, title, tracks: tt.items, artists: ta.items, hours, user: userName() });
   downloads.front = [cover, 1200, 1200, `encore-${label}-front.png`.replace(/\s+/g, "-")];
   downloads.back = [back, 1200, 1200, `encore-${label}-back.png`.replace(/\s+/g, "-")];
-  const showPrev = typeof range === "string" && range !== "all" && !range.startsWith("year:") && ov.previous.ms;
+  const showPrev = typeof range === "string" && range !== "all" && !range.startsWith("year:") && !range.startsWith("wrapped:") && ov.previous.ms;
   const pct = showPrev ? Math.round(((c.ms - ov.previous.ms) / ov.previous.ms) * 100) : null;
   const perLp = lps > 120 ? Math.ceil(lps / 120) : 1;
   const obs = ins.obsessions.find((o) => (o.track_id && o.track_id === t1.track_id) || o.track_name === t1.track_name);

@@ -47,6 +47,8 @@ body.playing .disc { animation-play-state: running; }
 .ranges button { padding: 6px 12px; border-radius: 9px; color: var(--muted); font-weight: 500; white-space: nowrap; transition: .15s; }
 .ranges button:hover { color: var(--text); }
 .ranges button.on { background: var(--surface-3); color: var(--text); box-shadow: 0 1px 0 rgba(255,255,255,.06) inset; }
+.ranges button.wrapped-btn { color: var(--accent-2); }
+.ranges button.wrapped-btn.on { color: var(--text); box-shadow: inset 0 0 0 1px rgba(255,179,107,.45); }
 .ranges .sep { width: 1px; background: var(--line-2); margin: 6px 4px; flex: none; }
 .top-right { display: flex; align-items: center; gap: 12px; position: relative; }
 .search-btn { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); background: var(--surface); }

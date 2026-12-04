@@ -105,6 +105,7 @@ const Local = (() => {
   function resolveRange(q) {
     const r = q.range || "4w", n = now();
     if (r === "custom") return [+q.from, +q.to];
+    if (r.startsWith("wrapped:")) { const y = +r.slice(8); return [new Date(y, 0, 1) / 1000, Math.min(new Date(y, 10, 16) / 1000, n + 1)]; }
     if (r.startsWith("year:")) { const y = +r.slice(5); return [new Date(y, 0, 1) / 1000, new Date(y + 1, 0, 1) / 1000]; }
     if (r === "all") return [plays.length ? plays[0].ts : n - DAY_S, n + 1];
     const days = { "24h": 1, "7d": 7, "4w": 28, "6m": 182, "1y": 365 }[r] || 28;

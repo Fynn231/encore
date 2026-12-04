@@ -492,6 +492,9 @@ def resolve_range(q):
     r = q.get("range", "4w")
     if r == "custom":
         return int(q["from"]), int(q["to"])
+    if r.startswith("wrapped:"):
+        y = int(r[8:])
+        return int(datetime(y, 1, 1).timestamp()), min(int(datetime(y, 11, 16).timestamp()), now + 1)
     if r.startswith("year:"):
         y = int(r[5:])
         return int(datetime(y, 1, 1).timestamp()), int(datetime(y + 1, 1, 1).timestamp())
