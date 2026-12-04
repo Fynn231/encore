@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>encore</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23ff7a45'/><circle cx='16' cy='16' r='5' fill='%230b0b0f'/></svg>">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://api.spotify.com https://accounts.spotify.com https://open.spotify.com https://api.listenbrainz.org; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://api.spotify.com https://accounts.spotify.com https://open.spotify.com https://api.listenbrainz.org https://itunes.apple.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#0a0a0d">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -124,12 +124,12 @@
   </div>
 
   <div class="play" id="play" hidden>
-    <div class="p-top"><button class="p-back" id="pBack" hidden>← Crate</button><span class="brand">encore <span style="opacity:.45">play</span></span><button class="p-close" id="pClose">Close ✕</button></div>
+    <div class="p-top"><button class="p-back" id="pBack" hidden>← Crate</button><span class="brand">encore <span style="opacity:.45">play</span></span><button class="p-sound" id="pSound">♪ Sound on</button><button class="p-close" id="pClose">Close ✕</button></div>
     <div class="p-stage" id="pStage"></div>
   </div>
   <div class="setup" id="setup" hidden></div>
-  <div class="dropzone" id="dropzone" hidden><div>Drop your Spotify export<br><small>.zip or Streaming_History_*.json</small></div></div>
-  <input type="file" id="fileInput" multiple accept=".zip,.json" hidden>
+  <div class="dropzone" id="dropzone" hidden><div>Drop your Spotify export<br><small>Spotify or Apple Music: .zip, .json or .csv</small></div></div>
+  <input type="file" id="fileInput" multiple accept=".zip,.json,.csv" hidden>
   <div class="tooltip" id="tip" hidden></div>
   <div class="toast" id="toast" hidden></div>
 

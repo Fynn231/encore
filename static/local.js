@@ -36,9 +36,10 @@ const Local = (() => {
     plays.sort((x, y) => x.ts - y.ts);
     const best = new Map();
     for (const p of plays) {
-      if (!p.tid || !p.st) continue;
+      const k = artKey(p.tid, p.t, p.a);
+      if (!k || !p.st) continue;
       const m = best.get(p.a) || new Map();
-      m.set(p.tid, (m.get(p.tid) || 0) + 1);
+      m.set(k, (m.get(k) || 0) + 1 + (p.tid ? 0.5 : 0));   // prefer tracks with a Spotify id
       best.set(p.a, m);
     }
     artistTop = new Map([...best].map(([a, m]) => [a, [...m].sort((x, y) => y[1] - x[1])[0][0]]));
@@ -61,8 +62,41 @@ const Local = (() => {
   let artBusy = false, artNotifyT;
   const realId = (id) => typeof id === "string" && /^[0-9A-Za-z]{22}$/.test(id);
   function queueArt(ids) {
-    for (const id of ids) if (realId(id) && !art.has(id)) artQueue.add(id);
+    for (const id of ids) {
+      if (art.has(id)) continue;
+      if (realId(id)) artQueue.add(id);
+      else if (id.startsWith("q:") && !id.includes("Unknown")) itQueue.add(id);
+    }
     if (artQueue.size && !artBusy) drainArt();
+    if (itQueue.size && !itBusy) drainItunes();
+  }
+  // Apple's public catalogue search for plays without a Spotify id. Its matching is loose, so a cover is only
+  // accepted when both artist and title match. Apple allows roughly 20 searches a minute, so go slowly.
+  const itQueue = new Set();
+  let itBusy = false;
+  const norm = (s) => String(s).toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/\(.*?\)|\[.*?\]|feat\..*$/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  async function drainItunes() {
+    itBusy = true;
+    while (itQueue.size) {
+      const k = itQueue.values().next().value;
+      itQueue.delete(k);
+      if (art.has(k)) continue;
+      const [t, a] = k.slice(2).split("|");
+      try {
+        const r = await fetch("https://itunes.apple.com/search?" + new URLSearchParams({ term: a + " " + t, entity: "song", limit: 8 }));
+        if (r.status === 403 || r.status === 429) { itQueue.add(k); await new Promise((ok) => setTimeout(ok, 60000)); continue; }
+        const hit = ((await r.json()).results || []).find((x) => {
+          const xa = norm(x.artistName), xt = norm(x.trackName), wa = norm(a), wt = norm(t);
+          return xa && xt && (xa.includes(wa) || wa.includes(xa)) && (xt === wt || xt.startsWith(wt) || wt.startsWith(xt));
+        });
+        art.set(k, hit && hit.artworkUrl100 ? hit.artworkUrl100.replace("100x100bb", "300x300bb") : null);
+        saveArtSoon();
+        clearTimeout(artNotifyT);
+        artNotifyT = setTimeout(() => dispatchEvent(new Event("encore:art")), 1500);
+      } catch { if (!navigator.onLine) { itQueue.add(k); break; } art.set(k, null); }
+      await new Promise((ok) => setTimeout(ok, 3200));
+    }
+    itBusy = false;
   }
   async function drainArt() {
     artBusy = true;
@@ -85,9 +119,14 @@ const Local = (() => {
     }
     artBusy = false;
   }
+  const artKey = (tid, t, a) => tid || (t && a ? "q:" + t + "|" + a : null);
   function trackArt(rows) {
     const miss = [];
-    for (const r of rows) { const u = r.track_id ? art.get(r.track_id) : null; r.image = u || null; r.image_lg = u || null; if (r.track_id && !art.has(r.track_id)) miss.push(r.track_id); }
+    for (const r of rows) {
+      const k = artKey(r.track_id, r.track_name, r.artist_name), u = k ? art.get(k) : null;
+      r.image = u || null; r.image_lg = u || null;
+      if (k && !art.has(k)) miss.push(k);
+    }
     queueArt(miss);
     return rows;
   }
@@ -235,7 +274,7 @@ const Local = (() => {
     const out = new Map();
     for (const [pl, ms] of rows) {
       const p = (pl || "").toLowerCase();
-      const n = p.includes("ios") || p.includes("iphone") ? "iPhone / iOS" : p.includes("android") ? "Android" : p.includes("os x") || p.includes("mac") ? "Mac"
+      const n = p === "apple music" ? "Apple Music" : p.includes("ios") || p.includes("iphone") ? "iPhone / iOS" : p.includes("android") ? "Android" : p.includes("os x") || p.includes("mac") ? "Mac"
         : p.includes("windows") ? "Windows" : p.includes("web") ? "Web" : ["cast", "sonos", "tv", "speaker", "partner"].some((k) => p.includes(k)) ? "Speaker / TV" : "Other";
       out.set(n, (out.get(n) || 0) + ms);
     }
@@ -434,12 +473,75 @@ const Local = (() => {
     return { date: dstr(d), years: out };
   };
 
+
+  /* ── Apple Music history (privacy.apple.com → Apple Media Services information) ──
+     Apple's layouts vary by year, so columns are found by name with several known variants. */
+  function parseCSV(text) {
+    const rows = []; let row = [], f = "", q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+      else if (c === '"') q = true;
+      else if (c === ",") { row.push(f); f = ""; }
+      else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+      else f += c;
+    }
+    if (f || row.length) { row.push(f); rows.push(row); }
+    const head = (rows.shift() || []).map((h) => h.trim());
+    return rows.filter((r) => r.length > 1).map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+  }
+  const pick = (row, names) => { for (const n of names) if (row[n] != null && String(row[n]).trim() !== "") return String(row[n]).trim(); return ""; };
+  function parseApple(files) {
+    const lib = new Map();
+    for (const f of files.filter((x) => /Library Tracks\.json$/i.test(x.name))) {
+      try { for (const t of JSON.parse(f.text)) { const id = String(t["Track Identifier"] || t["Apple Music Track Identifier"] || ""); if (id) lib.set(id, { t: t.Title || t.Name, a: t.Artist || t["Album Artist"], al: t.Album }); } } catch {}
+    }
+    const out = [];
+    const activity = files.filter((x) => /Play Activity.*\.csv$/i.test(x.name));
+    if (activity.length) {
+      for (const f of activity) for (const r of parseCSV(f.text)) {
+        const type = pick(r, ["Event Type"]);
+        if (type && type !== "PLAY_END") continue;
+        if (/video/i.test(pick(r, ["Media Type"]))) continue;
+        const ms = +pick(r, ["Play Duration Milliseconds"]) || 0;
+        if (ms <= 0) continue;
+        const id = pick(r, ["Track Identifier", "Song Identifier", "Apple Id Number", "Content Specific Type"]);
+        const L = lib.get(id) || {};
+        const t = pick(r, ["Song Name", "Title", "Content Name"]) || L.t;
+        if (!t) continue;
+        const end = Date.parse(pick(r, ["Event End Timestamp"])), start = Date.parse(pick(r, ["Event Start Timestamp", "Event Received Timestamp"]));
+        const ts = Math.floor((isFinite(end) ? end : isFinite(start) ? start + ms : NaN) / 1000);
+        if (!isFinite(ts)) continue;
+        const reason = pick(r, ["End Reason Type"]);
+        out.push({ ts, tid: null, t, a: pick(r, ["Artist Name", "Container Artist Name", "Album Artist Name"]) || L.a || "Unknown artist",
+          al: pick(r, ["Album Name", "Container Album Name"]) || L.al || null, ms, sk: reason ? (/SKIP/i.test(reason) ? 1 : 0) : null,
+          sh: /^(true|1|yes)$/i.test(pick(r, ["Shuffle Play"])) ? 1 : pick(r, ["Shuffle Play"]) ? 0 : null, pl: "Apple Music " + pick(r, ["Device OS Name", "Client Platform", "Device Type"]), src: "apple" });
+      }
+      return out;
+    }
+    // Older/simpler exports only have daily totals: spread each day's plays across the hours Apple lists.
+    for (const f of files.filter((x) => /Play History Daily Tracks.*\.csv$/i.test(x.name))) for (const r of parseCSV(f.text)) {
+      if (/video/i.test(pick(r, ["Media type", "Media Type"]))) continue;
+      const desc = pick(r, ["Track Description"]), d = pick(r, ["Date Played"]);
+      const n = Math.max(0, Math.round(+pick(r, ["Play Count"]) || 0)), total = +pick(r, ["Play Duration Milliseconds"]) || 0;
+      if (!desc || !/^\d{8}$/.test(d) || !n) continue;
+      const cut = desc.indexOf(" - "), a = cut > 0 ? desc.slice(0, cut) : "Unknown artist", t = cut > 0 ? desc.slice(cut + 3) : desc;
+      const hours = (pick(r, ["Hours"]) || "12").split(/[,\s]+/).map(Number).filter((h) => h >= 0 && h < 24);
+      for (let i = 0; i < n; i++) {
+        const h = hours.length ? hours[i % hours.length] : 12;
+        const ts = new Date(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8), h, Math.min(59, 5 + Math.floor(i / Math.max(1, hours.length)) * 4)) / 1000;
+        out.push({ ts, tid: null, t, a, al: null, ms: total ? Math.round(total / n) : 180000, sk: null, sh: null, pl: "Apple Music", src: "apple" });
+      }
+    }
+    return out;
+  }
+
   /* ── import: unzip in the browser, parse Spotify's JSON ── */
   async function inflate(bytes) {
     const ds = new DecompressionStream("deflate-raw");
     return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer());
   }
-  async function unzip(buf) {
+  async function unzip(buf, depth = 0) {
     const u8 = new Uint8Array(buf), dv = new DataView(buf), out = [];
     let eocd = -1;
     for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
@@ -453,10 +555,15 @@ const Local = (() => {
       const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
       p += 46 + nlen + elen + clen;
       const base = name.split("/").pop();
-      if (!/\.json$/i.test(base) || !/Streaming_?History/.test(base) || /Video/.test(base)) continue;
+      const spotify = /\.json$/i.test(base) && /Streaming_?History/.test(base) && !/Video/.test(base);
+      const apple = /(Play Activity|Play History Daily Tracks).*\.csv$/i.test(base) || /Library Tracks\.json$/i.test(base);
+      const nested = /\.zip$/i.test(base) && depth < 2;
+      if (!spotify && !apple && !nested) continue;
       const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
       const data = u8.subarray(start, start + csize);
-      out.push({ name: base, text: dec.decode(method === 8 ? await inflate(data) : data) });
+      const bytes = method === 8 ? await inflate(data) : data;
+      if (nested) { out.push(...(await unzip(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), depth + 1))); continue; }
+      out.push({ name: base, text: dec.decode(bytes) });
     }
     return out;
   }
@@ -514,7 +621,9 @@ const Local = (() => {
     const files = u8[0] === 0x50 && u8[1] === 0x4b ? await unzip(buf) : [{ name: file.name, text: new TextDecoder().decode(u8) }];
     const totals = { added: 0, merged: 0, dup: 0, files: 0 };
     let incoming = [];
-    for (const f of files) {
+    const appleFiles = files.filter((f) => /\.csv$/i.test(f.name) || /Library Tracks\.json$/i.test(f.name));
+    if (appleFiles.some((f) => /\.csv$/i.test(f.name))) { incoming = parseApple(appleFiles); totals.files += appleFiles.filter((f) => /\.csv$/i.test(f.name)).length; }
+    for (const f of files.filter((x) => !appleFiles.includes(x))) {
       let recs; try { recs = JSON.parse(f.text.replace(/^﻿/, "")); } catch { continue; }
       if (!Array.isArray(recs)) continue;
       incoming = incoming.concat(parse(recs)); totals.files++;

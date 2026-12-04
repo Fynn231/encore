@@ -11,6 +11,8 @@ Zero dependencies: Python 3.9+ standard library only.
 Open http://127.0.0.1:8888
 """
 import base64
+import csv
+import re
 import hashlib
 import io
 import json
@@ -286,7 +288,7 @@ def insert_play(c, p):
         if _match(c, p, 5, 5, ""):
             return "dup"
     else:
-        if not p.get("track_id"):
+        if not p.get("track_id") and p.get("approx"):
             # older "Account data" history: minute-precision times and no ids, so allow two minutes either way
             if c.execute("SELECT 1 FROM plays WHERE track_name=? AND artist_name=? AND ts BETWEEN ? AND ? LIMIT 1",
                          (p["track_name"], p["artist_name"], p["ts"] - 120, p["ts"] + 120)).fetchone():
@@ -347,22 +349,124 @@ def parse_export_records(records):
                 continue
             ts = int(datetime.strptime(r["endTime"], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp())
             out.append({"ts": ts, "track_id": None, "track_name": r["trackName"], "artist_name": r.get("artistName") or "Unknown",
-                        "album_name": None, "ms_played": int(r.get("msPlayed") or 0), "source": "export"})
+                        "album_name": None, "ms_played": int(r.get("msPlayed") or 0), "source": "export", "approx": True})
+    return out
+
+
+APPLE_CSV = re.compile(r"(Play Activity|Play History Daily Tracks).*\.csv$", re.I)
+
+
+def _collect(blob, name, depth=0):
+    """Spotify JSON and Apple Music files from a .zip (Apple's download is a zip of zips) or a single file."""
+    if blob[:2] != b"PK":
+        return [(name, blob)]
+    out = []
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        for n in z.namelist():
+            base = os.path.basename(n)
+            spotify = base.endswith(".json") and ("Streaming_History" in base or "StreamingHistory" in base) and "Video" not in base
+            apple = bool(APPLE_CSV.search(base)) or base.endswith("Library Tracks.json")
+            if base.lower().endswith(".zip") and depth < 2:
+                out += _collect(z.read(n), base, depth + 1)
+            elif spotify or apple:
+                out.append((base, z.read(n)))
+    return out
+
+
+def _pick(row, names):
+    for n in names:
+        v = row.get(n)
+        if v is not None and str(v).strip():
+            return str(v).strip()
+    return ""
+
+
+def _iso(s):
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def parse_apple(files):
+    """Apple Music history. Apple's layouts vary by year, so columns are found by name with known variants."""
+    lib = {}
+    for fname, data in files:
+        if fname.endswith("Library Tracks.json"):
+            try:
+                for t in json.loads(data.decode("utf-8-sig")):
+                    tid = str(t.get("Track Identifier") or t.get("Apple Music Track Identifier") or "")
+                    if tid:
+                        lib[tid] = (t.get("Title") or t.get("Name"), t.get("Artist") or t.get("Album Artist"), t.get("Album"))
+            except Exception:
+                pass
+    out = []
+    activity = [(f, d) for f, d in files if re.search(r"Play Activity.*\.csv$", f, re.I)]
+    for fname, data in activity:
+        for r in csv.DictReader(io.StringIO(data.decode("utf-8-sig", errors="replace"))):
+            etype = _pick(r, ["Event Type"])
+            if (etype and etype != "PLAY_END") or re.search("video", _pick(r, ["Media Type"]), re.I):
+                continue
+            try:
+                ms = int(float(_pick(r, ["Play Duration Milliseconds"]) or 0))
+            except ValueError:
+                ms = 0
+            if ms <= 0:
+                continue
+            L = lib.get(_pick(r, ["Track Identifier", "Song Identifier", "Apple Id Number"]), (None, None, None))
+            title = _pick(r, ["Song Name", "Title", "Content Name"]) or L[0]
+            if not title:
+                continue
+            end, start = _iso(_pick(r, ["Event End Timestamp"])), _iso(_pick(r, ["Event Start Timestamp", "Event Received Timestamp"]))
+            ts = end if end else (start + ms / 1000 if start else None)
+            if not ts:
+                continue
+            reason, shuf = _pick(r, ["End Reason Type"]), _pick(r, ["Shuffle Play"])
+            out.append({"ts": int(ts), "track_id": None, "track_name": title,
+                        "artist_name": _pick(r, ["Artist Name", "Container Artist Name", "Album Artist Name"]) or L[1] or "Unknown artist",
+                        "album_name": _pick(r, ["Album Name", "Container Album Name"]) or L[2],
+                        "ms_played": ms, "skipped": (1 if "SKIP" in reason.upper() else 0) if reason else None,
+                        "shuffle": (1 if shuf.lower() in ("true", "1", "yes") else 0) if shuf else None,
+                        "platform": ("Apple Music " + _pick(r, ["Device OS Name", "Client Platform", "Device Type"])).strip(), "source": "export"})
+    if activity:
+        return out
+    # older/simpler exports only have daily totals: spread each day's plays across the hours Apple lists
+    for fname, data in files:
+        if not re.search(r"Play History Daily Tracks.*\.csv$", fname, re.I):
+            continue
+        for r in csv.DictReader(io.StringIO(data.decode("utf-8-sig", errors="replace"))):
+            if re.search("video", _pick(r, ["Media type", "Media Type"]), re.I):
+                continue
+            desc, d = _pick(r, ["Track Description"]), _pick(r, ["Date Played"])
+            try:
+                n, total = int(float(_pick(r, ["Play Count"]) or 0)), int(float(_pick(r, ["Play Duration Milliseconds"]) or 0))
+            except ValueError:
+                continue
+            if not desc or not re.match(r"^\d{8}$", d) or n <= 0:
+                continue
+            artist, _, title = desc.partition(" - ") if " - " in desc else ("Unknown artist", "", desc)
+            hours = [int(h) for h in re.split(r"[,\s]+", _pick(r, ["Hours"]) or "12") if h.isdigit() and int(h) < 24] or [12]
+            for i in range(n):
+                t = datetime(int(d[:4]), int(d[4:6]), int(d[6:8]), hours[i % len(hours)], min(59, 5 + (i // len(hours)) * 4))
+                out.append({"ts": int(t.timestamp()), "track_id": None, "track_name": title, "artist_name": artist, "album_name": None,
+                            "ms_played": round(total / n) if total else 180000, "platform": "Apple Music", "source": "export"})
     return out
 
 
 def import_bytes(name, blob):
-    """Import a .zip export or a single .json file. Returns counts."""
-    files = []
-    if blob[:2] == b"PK":
-        with zipfile.ZipFile(io.BytesIO(blob)) as z:
-            for n in z.namelist():
-                base = os.path.basename(n)
-                if base.endswith(".json") and ("Streaming_History" in base or "StreamingHistory" in base) and "Video" not in base:
-                    files.append((n, z.read(n)))
-    else:
-        files.append((name, blob))
+    """Import a Spotify or Apple Music export (.zip, .json or .csv). Returns counts."""
+    files = _collect(blob, name)
     totals = {"added": 0, "merged": 0, "dup": 0, "files": 0}
+    apple = [(f, d) for f, d in files if APPLE_CSV.search(f) or f.endswith("Library Tracks.json")]
+    if any(APPLE_CSV.search(f) for f, _ in apple):
+        plays = parse_apple(apple)
+        totals["files"] += sum(1 for f, _ in apple if APPLE_CSV.search(f))
+        with write_lock:
+            c = db()
+            for p in plays:
+                totals[insert_play(c, p)] += 1
+            c.commit()
+    files = [x for x in files if x not in apple]
     for fname, data in files:
         try:
             records = json.loads(data.decode("utf-8-sig"))
@@ -765,7 +869,7 @@ def normalize_platforms(rows):
     out = {}
     for r in rows:
         p = (r["platform"] or "").lower()
-        name = ("iPhone / iOS" if "ios" in p or "iphone" in p else "Android" if "android" in p else
+        name = ("Apple Music" if p == "apple music" else "iPhone / iOS" if "ios" in p or "iphone" in p else "Android" if "android" in p else
                 "Mac" if "os x" in p or "macos" in p or "mac" in p else "Windows" if "windows" in p else
                 "Web" if "web" in p else "Speaker / TV" if any(k in p for k in ("cast", "sonos", "tv", "speaker", "partner")) else "Other")
         out[name] = out.get(name, 0) + r["ms"]
@@ -1337,7 +1441,7 @@ def main():
         for p in sys.argv[2:]:
             paths = [os.path.join(p, f) for f in sorted(os.listdir(p))] if os.path.isdir(p) else [p]
             for fp in paths:
-                if fp.endswith((".json", ".zip")):
+                if fp.endswith((".json", ".zip", ".csv")):
                     with open(fp, "rb") as fh:
                         print(os.path.basename(fp), import_bytes(os.path.basename(fp), fh.read()))
         return
