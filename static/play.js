@@ -750,9 +750,31 @@ async function packCode(obj) {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 async function unpackCode(code) {
+  if (code.length > 6000) throw new Error("code too long");
   const bin = atob(code.replace(/-/g, "+").replace(/_/g, "/"));
   const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-  return JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text());
+  // read at most 64 KB of decompressed data, so a malicious "zip bomb" code can't freeze the page
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const chunks = []; let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > 65536) { reader.cancel(); throw new Error("code too large"); }
+    chunks.push(value);
+  }
+  return cleanCode(JSON.parse(new TextDecoder().decode(await new Blob(chunks).arrayBuffer())));
+}
+function cleanCode(o) {  // keep only well-formed fields, with sane lengths and types
+  const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+  const num = (v, lo, hi) => (typeof v === "number" && isFinite(v) ? Math.max(lo, Math.min(hi, v)) : 0);
+  if (!o || typeof o !== "object" || !Array.isArray(o.a) || !Array.isArray(o.t)) throw new Error("bad code");
+  const axes = {};
+  for (const k of ["night", "loyal", "explore", "repeat", "patient", "weekend"]) axes[k] = o.x && typeof o.x[k] === "number" ? num(o.x[k], 0, 100) : null;
+  return { v: 1, n: str(o.n, 40) || "A friend", h: num(o.h, 0, 1e6), p: str(o.p, 60),
+    a: o.a.filter((e) => Array.isArray(e) && typeof e[0] === "string").slice(0, 60).map((e) => [str(e[0], 120), num(e[1], 0, 1000)]),
+    t: o.t.filter((e) => Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string").slice(0, 40).map((e) => [str(e[0], 160), str(e[1], 120)]),
+    x: axes };
 }
 async function mySummary() {
   let range = "1y";

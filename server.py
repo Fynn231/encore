@@ -1241,6 +1241,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1249,11 +1252,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Location", url)
         self.end_headers()
 
+    def host_ok(self):
+        # A malicious site could point its own domain at 127.0.0.1 ("DNS rebinding") to read this API.
+        # Only answer requests addressed to encore's own host names.
+        return (self.headers.get("Host") or "") in ("%s:%d" % (HOST, PORT), "localhost:%d" % PORT)
+
     def same_origin(self):
         origin = self.headers.get("Origin")
         return origin in (None, "http://%s:%d" % (HOST, PORT), "http://localhost:%d" % PORT)
 
     def do_GET(self):
+        if not self.host_ok():
+            return self.send(403, {"error": "unexpected host"})
         u = urllib.parse.urlparse(self.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
         try:
@@ -1285,7 +1295,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(500, {"error": str(e)})
 
     def do_POST(self):
-        if not self.same_origin():
+        if not self.host_ok() or not self.same_origin():
             return self.send(403, {"error": "cross-origin request refused"})
         u = urllib.parse.urlparse(self.path)
         n = int(self.headers.get("Content-Length") or 0)
