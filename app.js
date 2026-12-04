@@ -127,7 +127,7 @@ function areaChart(el, series, { metric = "ms", id = "g" } = {}) {
   const pts = series.points, bucket = series.bucket;
   const W = el.clientWidth || 600, H = el.clientHeight || 220;
   const m = { l: 44, r: 10, t: 12, b: 26 };
-  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const iw = Math.max(1, W - m.l - m.r), ih = Math.max(1, H - m.t - m.b);
   const val = (p) => (metric === "ms" ? mins(p.ms) : p.plays);
   const max = niceMax(Math.max(1, ...pts.map(val)));
   const x = (i) => m.l + (pts.length <= 1 ? iw / 2 : (i / (pts.length - 1)) * iw);
@@ -579,6 +579,23 @@ $("#paletteInput").addEventListener("keydown", (e) => {
   } else if (e.key === "Enter") choosePalette(palSel);
 });
 
+/* ── install as an app ── */
+let installEvt = null;
+const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; });
+addEventListener("appinstalled", () => { installEvt = null; toast("encore is installed. Open it from your home screen, Dock or app list."); });
+function installHelp() {
+  if (isInstalled()) return toast("You're already using the installed encore app.");
+  if (installEvt) { installEvt.prompt(); installEvt.userChoice.finally(() => (installEvt = null)); return; }
+  const ua = navigator.userAgent;
+  const msg = /iPhone|iPad|iPod/.test(ua) ? "On iPhone: open encore in Safari, tap the Share button, then “Add to Home Screen”."
+    : /Android/.test(ua) ? "On Android: open the browser menu (⋮) and tap “Install app” or “Add to Home screen”."
+    : /Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua) ? "In Safari on Mac: choose File → Add to Dock in the menu bar."
+    : /Firefox/.test(ua) ? "Firefox can't install sites as apps. Open encore in Chrome, Edge or Safari to install it."
+    : "Look for the install icon at the right end of the address bar, or open the browser menu and choose “Install encore”.";
+  toast(msg, 10000);
+}
+
 /* ── setup & import ── */
 function showLocalSetup(st = S.status || {}) {
   const el = $("#setup");
@@ -609,10 +626,15 @@ function showLocalSetup(st = S.status || {}) {
       <p>Look around with made-up demo listening. Your real export replaces it when you add it.</p>
       <button class="btn" id="tryDemo">Try the demo</button>
     </div></div>
-    <p class="lede" style="font-size:13px;margin-top:22px">Tip: on iPhone, tap Share → <b>Add to Home Screen</b> to open encore like an app.</p>
+    <div class="step"><div class="n">⤓</div><div>
+      <h3>Get the app</h3>
+      <p>Install encore on your phone or computer. It opens full-screen like any app and works offline. Free, no app store needed.</p>
+      <button class="btn" id="setupInstall">Install encore</button>
+    </div></div>
   </div>`;
   el.hidden = false;
   $("#setupImport").onclick = () => $("#fileInput").click();
+  $("#setupInstall").onclick = installHelp;
   if ($("#setupConnect")) $("#setupConnect").onclick = async () => (location.href = (await api("/api/local/spotify/login")).url);
   $("#saveName").onclick = () => { localStorage.setItem("encoreName", $("#lname").value.trim()); toast("Saved"); pollStatus(); };
   $("#tryDemo").onclick = async () => { $("#tryDemo").textContent = "Generating…"; await api("/api/local/demo", { method: "POST" }); el.hidden = true; await pollStatus(); loadAll(); };
@@ -713,6 +735,7 @@ document.addEventListener("click", (e) => {
   if (act) {
     $("#menu").hidden = true;
     const a = act.dataset.act;
+    if (a === "install") installHelp();
     if (a === "spconnect") {
       if (S.status && S.status.connected) { if (confirm("Disconnect Spotify? Plays already saved stay on this device.")) api("/api/local/spotify/disconnect", { method: "POST" }).then(() => location.reload()); }
       else api("/api/local/spotify/login").then((r) => (location.href = r.url));
@@ -754,7 +777,7 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   MODE = await detectMode();
   if (MODE === "local") {
     document.body.classList.add("local");
-    $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="name">Name on your covers…</button>
+    $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button>
       <button data-act="demo">Load demo data</button><button data-act="wipe" class="danger">Delete my data from this device</button>`;
     if ("serviceWorker" in navigator) {
       // when an updated version takes over, reload once so old and new files never mix (skipped on a first-ever visit)
