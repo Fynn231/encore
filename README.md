@@ -62,6 +62,7 @@ Click **▶ Play** at the top of the dashboard:
 - **Discography**: your history split into eras automatically, shelved as albums. Any era can be played as Liner Notes.
 - **Head to Head**: which of two songs or artists got more of your plays. Pick with the crossfader, 3 lives, and pairs get closer as your streak grows.
 - **Time Machine**: drag a needle across your listening history to the day you first heard a song, then see exactly when and what you played right before it.
+- **Split Single**: send a friend your listening code (a link). When they open it with their own listening loaded, you both get a two-sided record of how in sync your taste is, the artists you share, and who could put whom onto what. The code holds only your name, top artists, top songs and listener traits. It rides in the link's `#` part, which is never sent to the website.
 - **Listener Card**: a collectible card with your archetype, rarity, a shape built from six listening traits, and your signature move. Saves as a PNG.
 
 A "stream" means 30+ seconds of play, the same rule Spotify and stats.fm use.
@@ -74,8 +75,13 @@ The `static/` folder also works by itself on any static web host. When it can't 
 - The dashboard and Play mode all work. Album art comes from Spotify's public embed lookup, using only track IDs.
 - There's a demo mode for friends still waiting on their export, a "name on your covers" setting, and "Delete my data from this device" in the menu.
 - They can add it to their home screen like an app, and it works offline.
+- **Invite-only Spotify connect**: friends you add in your Spotify developer dashboard can log in from the site. They see Spotify's top artists and tracks for them straight away, and their recent plays are saved each time they open encore. Their export adds the full history later and replaces the overlapping live plays. To enable it, in your Spotify app's settings add the Redirect URI `https://fynn231.github.io/encore/`, and under **User Management** add each friend's name and Spotify email (Spotify caps unapproved apps at a handful of users).
 
 To try it locally: `python3 -m http.server 8000 --directory static`, then open http://127.0.0.1:8000.
+
+## Publishing updates
+
+Commit, then run `./publish.sh`. It pushes `static/` to the `gh-pages` branch, and the site updates in about a minute.
 
 ## Files
 
