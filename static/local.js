@@ -181,11 +181,11 @@ const Local = (() => {
   const R = {};
   R.status = () => {
     let ex = 0, demo = 0;
-    let api = 0;
-    for (const p of plays) { if (p.src === "demo") demo++; else if (p.src === "api") api++; else ex++; }
-    return { demo: demo > 0 && ex + api === 0, local: true, configured: true, connected: !!tok(), can_connect: !!CID,
+    let api = 0, lb = 0;
+    for (const p of plays) { if (p.src === "demo") demo++; else if (p.src === "api") api++; else if (p.src === "lb") lb++; else ex++; }
+    return { demo: demo > 0 && ex + api + lb === 0, lb_user: lbUser(), lb_sync: JSON.parse(localStorage.getItem("encoreLBSync") || "null"), local: true, configured: true, connected: !!tok(), can_connect: !!CID,
       user: { name: localStorage.getItem("encoreName") || (spUser && spUser.name) || "You", image: tok() && spUser ? spUser.image : null }, redirect_uri: REDIRECT,
-      counts: { plays: plays.length, export_plays: ex, api_plays: api, first_ts: plays.length ? plays[0].ts : null, last_ts: plays.length ? plays[plays.length - 1].ts : null },
+      counts: { plays: plays.length, export_plays: ex, api_plays: api, lb_plays: lb, first_ts: plays.length ? plays[0].ts : null, last_ts: plays.length ? plays[plays.length - 1].ts : null },
       last_sync: JSON.parse(localStorage.getItem("encoreLastSync") || "null"), last_import: JSON.parse(localStorage.getItem("encoreLastImport") || "null"), poll_seconds: 0 };
   };
   R.overview = (q) => {
@@ -487,7 +487,7 @@ const Local = (() => {
     for (const p of incoming) {
       enrich(p);
       const key = p.k + "@" + p.ts;
-      if (seen.has(key) || (p.src === "api" && (near.get(p.k) || []).some((ts) => Math.abs(ts - p.ts) <= 5))  /* exact same play only: a wider window drops songs on loop */) { dup++; continue; }
+      if (seen.has(key) || ((p.src === "api" || p.src === "lb") && (near.get(p.k) || []).some((ts) => Math.abs(ts - p.ts) <= 5))  /* exact same play only: a wider window drops songs on loop */) { dup++; continue; }
       seen.add(key); (near.get(p.k) || near.set(p.k, []).get(p.k)).push(p.ts); plays.push(p); added++;
     }
     // live-synced plays are replaced by the export's version of the same play (it has real listening time & skips)
@@ -495,7 +495,7 @@ const Local = (() => {
     for (const p of plays) if (p.src === "ext" && p.tid) (extTid.get(p.tid) || extTid.set(p.tid, []).get(p.tid)).push(p.ts);
     if (extTid.size) {
       const before = plays.length;
-      plays = plays.filter((p) => p.src !== "api" || !(extTid.get(p.tid) || []).some((ts) => Math.abs(ts - p.ts) <= 180));
+      plays = plays.filter((p) => (p.src !== "api" && p.src !== "lb") || !(extTid.get(p.tid) || []).some((ts) => Math.abs(ts - p.ts) <= 180));
       added -= before - plays.length;
     }
     // "Account data" history (minute precision, no ids) overlaps the extended history: keep the extended rows
@@ -557,7 +557,7 @@ const Local = (() => {
     reindex();
     await save();
   }
-  async function wipe() { plays = []; art = new Map(); artistImg = new Map(); await kvSet("plays", []); await kvSet("art", {}); await kvSet("artistImg", {}); await kvSet("top", null); setTok(null); ["encoreLastImport", "encoreLastSync", "encoreSpUser"].forEach((k) => localStorage.removeItem(k)); spUser = null; }
+  async function wipe() { plays = []; art = new Map(); artistImg = new Map(); await kvSet("plays", []); await kvSet("art", {}); await kvSet("artistImg", {}); await kvSet("top", null); setTok(null); ["encoreLastImport", "encoreLastSync", "encoreSpUser"].forEach((k) => localStorage.removeItem(k)); spUser = null; disconnectLB(); }
 
   /* ── Spotify connect (invite-only: Spotify lets an unapproved app sign in only the accounts its owner adds) ── */
   const CID = (window.ENCORE_CONFIG || {}).spotifyClientId;
@@ -651,6 +651,10 @@ const Local = (() => {
     } finally { syncing = false; }
   }
   function startSync() {
+    if (lbUser()) {
+      syncLB().catch(() => {});
+      setInterval(() => { if (document.visibilityState === "visible") syncLB().catch(() => {}); }, 300000);
+    }
     if (!tok()) return;
     syncRecent().catch(() => {});
     setInterval(() => { if (document.visibilityState === "visible") syncRecent().catch(() => {}); }, 120000);
@@ -691,6 +695,115 @@ const Local = (() => {
     return nowCache.data;
   };
 
+  /* ── ListenBrainz sync (free, no user cap) ──
+     A friend connects Spotify to their own ListenBrainz account once; ListenBrainz records their plays 24/7,
+     and encore reads them from ListenBrainz's public API in the browser. ListenBrainz copies Spotify's exact
+     "played at" time, so its listens line up to the second with Spotify-synced plays and exports. */
+  const LB = "https://api.listenbrainz.org/1/";
+  const lbUser = () => localStorage.getItem("encoreLB");
+  let lbRun = null, lbGen = 0;  // one sync at a time; disconnecting or wiping bumps lbGen to cancel one in flight
+  async function lbGet(path) {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      let r;
+      try { r = await fetch(LB + path); }
+      catch { await new Promise((ok) => setTimeout(ok, 1500 * 2 ** attempt)); continue; }   // dropped connection: back off and retry
+      if (r.status === 429 || r.status >= 500) { await new Promise((ok) => setTimeout(ok, (+(r.headers.get("X-RateLimit-Reset-In") || 5) + 1) * 1000)); continue; }
+      if (r.status === 404) { const e = new Error("not found"); e.status = 404; throw e; }
+      if (!r.ok) throw new Error("ListenBrainz error " + r.status);
+      // stay under the rate limit instead of bumping into it
+      if (+(r.headers.get("X-RateLimit-Remaining") || 99) <= 1) await new Promise((ok) => setTimeout(ok, (+(r.headers.get("X-RateLimit-Reset-In") || 10) + 1) * 1000));
+      try { return await r.json(); }
+      catch { await new Promise((ok) => setTimeout(ok, 3000 * 2 ** attempt)); }   // e.g. an anti-bot check page instead of data
+    }
+    throw new Error("Couldn't reach ListenBrainz. encore will try again next time it opens.");
+  }
+  function lbToPlay(l) {
+    const m = l.track_metadata || {}, ai = m.additional_info || {};
+    const sid = String(ai.spotify_id || ai.origin_url || "").match(/open\.spotify\.com\/track\/([0-9A-Za-z]{22})/);
+    const ms = +ai.duration_ms || (ai.duration ? +ai.duration * 1000 : 0) || 180000;  // ListenBrainz doesn't record time listened
+    return { ts: l.listened_at, tid: sid ? sid[1] : null, t: m.track_name || "Unknown", a: (ai.artist_names && ai.artist_names[0]) || m.artist_name || "Unknown",
+      al: m.release_name || null, ms, sk: null, sh: null, pl: null, src: "lb" };
+  }
+  async function syncLB(opts = {}) {
+    while (lbRun) await lbRun.catch(() => {});   // queue behind a sync that's already running
+    lbRun = syncLBNow(opts);
+    try { return await lbRun; } finally { lbRun = null; }
+  }
+  // Walk listens newest-first (ListenBrainz allows max_ts or min_ts per request, not both), keeping only those
+  // newer than stopAt, and saving every 10,000 so progress survives interruptions.
+  async function lbPages(user, stopAt, maxTs, flush, onSaved) {
+    let newest = 0, buf = [], total = 0;
+    for (let page = 0; page < 2000; page++) {
+      const qs = new URLSearchParams({ count: 1000 });
+      if (maxTs) qs.set("max_ts", maxTs);
+      const payload = (await lbGet(`user/${encodeURIComponent(user)}/listens?${qs}`)).payload || {};
+      const listens = payload.listens || [];
+      const fresh = listens.filter((l) => l.listened_at > stopAt);
+      if (fresh.length) {
+        if (!newest) newest = fresh[0].listened_at;
+        buf = buf.concat(fresh.map(lbToPlay)); total += fresh.length;
+        dispatchEvent(new CustomEvent("encore:lbprogress", { detail: total }));
+      }
+      if (listens.length) maxTs = listens[listens.length - 1].listened_at;
+      // A page can come back short before the real end (around long gaps in someone's history), so stop only at
+      // an empty page, at what we already have, or at the account's oldest listen.
+      const oldest = payload.oldest_listen_ts;
+      const done = !listens.length || maxTs <= stopAt || (oldest != null && maxTs <= oldest);
+      if (done || buf.length >= 10000) { await flush(buf); buf = []; if (onSaved) onSaved(maxTs, newest, done); }
+      if (done) return { newest, done: true };
+    }
+    await flush(buf);
+    return { newest, done: false };
+  }
+  async function syncLBNow({ full = false } = {}) {
+    const user = lbUser(), gen = lbGen;
+    if (!user) return 0;
+    await load();
+    let added = 0;
+    const flush = async (batch) => {
+      if (gen !== lbGen || lbUser() !== user) throw new Error("cancelled");   // disconnected or wiped meanwhile
+      if (!batch.length) return;
+      if (plays.some((p) => p.src === "demo")) plays = plays.filter((p) => p.src !== "demo");
+      added += merge(batch).added;
+      await save();
+    };
+    try {
+      if (full) { localStorage.removeItem("encoreLBLast"); localStorage.setItem("encoreLBBackfill", String(now() + 60)); }
+      // 1) anything new since the last sync
+      const last = +(localStorage.getItem("encoreLBLast") || 0);
+      if (last) { const r = await lbPages(user, last, null, flush); if (r.newest) localStorage.setItem("encoreLBLast", String(r.newest)); }
+      // 2) older history still to download (first connect, or resuming one that was interrupted)
+      const cursor = localStorage.getItem("encoreLBBackfill");
+      if (cursor) {
+        await lbPages(user, 0, +cursor, flush, (oldest, newest, done) => {
+          if (newest && !localStorage.getItem("encoreLBLast")) localStorage.setItem("encoreLBLast", String(newest));
+          if (done) localStorage.removeItem("encoreLBBackfill"); else localStorage.setItem("encoreLBBackfill", String(oldest));
+        });
+      }
+      localStorage.setItem("encoreLBSync", JSON.stringify({ at: now(), added, error: null }));
+      if (added) dispatchEvent(new Event("encore:art"));
+      return added;
+    } catch (e) {
+      if (e.message === "cancelled") return 0;
+      localStorage.setItem("encoreLBSync", JSON.stringify({ at: now(), added, error: e.message }));
+      if (added) dispatchEvent(new Event("encore:art"));
+      throw e;
+    }
+  }
+  async function connectLB(user) {
+    user = String(user || "").trim().replace(/^.*listenbrainz\.org\/user\//, "").replace(/\/.*$/, "");
+    if (!/^[\w.\-]{1,64}$/.test(user)) throw new Error("That doesn't look like a ListenBrainz username.");
+    let count;
+    try { count = ((await lbGet(`user/${encodeURIComponent(user)}/listen-count`)).payload || {}).count || 0; }
+    catch (e) { throw new Error(e.status === 404 ? `There's no ListenBrainz user called “${user}”.` : e.message); }
+    lbGen++;   // cancel any sync for a previous username
+    localStorage.setItem("encoreLB", user);
+    ["encoreLBLast", "encoreLBBackfill"].forEach((k) => localStorage.removeItem(k));
+    const added = count ? await syncLB({ full: true }) : 0;
+    return { ok: true, user, count, added };
+  }
+  function disconnectLB() { lbGen++; ["encoreLB", "encoreLBLast", "encoreLBSync", "encoreLBBackfill"].forEach((k) => localStorage.removeItem(k)); }
+
   /* ── router ── */
   async function handle(path, opts = {}) {
     await load();
@@ -701,7 +814,10 @@ const Local = (() => {
     if (route === "local/spotify/login") return { url: await loginUrl() };
     if (route === "local/spotify/disconnect") { setTok(null); localStorage.removeItem("encoreSpUser"); localStorage.removeItem("encoreLastSync"); spUser = null; return { ok: true }; }
     if (route === "local/top") return topLists(q.range);
-    if (route === "sync") { const added = await syncRecent(); return { ok: true, added }; }
+    if (route === "local/lb/connect") return connectLB(q.user);
+    if (route === "local/lb/sync") return { ok: true, added: await syncLB() };
+    if (route === "local/lb/disconnect") { disconnectLB(); return { ok: true }; }
+    if (route === "sync") { const added = (await syncRecent()) + (await syncLB()); return { ok: true, added }; }
     if (route === "logout" || route === "config") return { ok: true };
     const fn = R[route];
     if (!fn) throw new Error("Unknown endpoint " + route);
