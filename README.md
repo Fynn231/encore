@@ -33,6 +33,10 @@ Imports are de-duplicated, so importing the same file twice is safe. When an exp
 
 IP addresses and private-session flags in the export are **never stored**.
 
+## Apple Music history
+
+encore also imports Apple Music listening. At https://privacy.apple.com, request **Apple Media Services information**, then drop the downloaded zip in as-is (it's a zip inside a zip, which encore opens itself). It reads `Apple Music Play Activity.csv` (every play, with skips) and falls back to `Play History Daily Tracks.csv` (daily totals) in simpler exports. Missing artist names are filled in from the library file in the same download. Plays without a Spotify ID get covers from Apple's public catalogue search, used only when both artist and title match.
+
 ## Keep it always on
 
 ```bash
@@ -54,7 +58,7 @@ If your Mac is asleep or off for more than about 2 hours of nonstop listening (a
 
 ## Play mode
 
-Click **▶ Play** at the top of the dashboard:
+Click **▶ Play** at the top of the dashboard. Play mode has its own sound (needle drops, vinyl crackle, reveal chords), all synthesized in the browser; use the ♪ button to mute.
 
 - **New Releases**: every day you listen becomes a 7-inch **Single** (A-side, B-side, the day in grooves, the song you signed off with). Every week becomes an **EP**, and every month an **LP** (Liner Notes for that month). **On this day** shows what you played on today's date in earlier years. The newest ones also appear on the dashboard under *Fresh pressings*.
 
