@@ -141,7 +141,7 @@ function show(view, opts) {
   P.view = view;
   $("#pBack").hidden = view === "hub";
   STAGE().scrollTop = 0;
-  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard })[view](opts);
+  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet })[view](opts);
 }
 
 /* ── hub ── */
@@ -152,6 +152,7 @@ const GAMES = [
   { id: "h2h", title: "Head to Head", sub: "Two songs, one crossfader. Which got more of your ears?" },
   { id: "tm", title: "Time Machine", sub: "Drop the needle on the day you first heard it." },
   { id: "card", title: "Listener Card", sub: "Your collectible card: archetype, rarity, signature move." },
+  { id: "duet", title: "Split Single", sub: "Send a friend your listening code. See how your taste lines up." },
 ];
 function renderHub() {
   STAGE().innerHTML = `<div class="hub">
@@ -161,7 +162,7 @@ function renderHub() {
     ${rangeChips()}
     <div class="crate">${GAMES.map((g) => `
       <button class="sleeve" data-game="${g.id}">
-        <div class="sl">${vinylHTML(null, g.id)}${coverSVG("hub-" + g.id, { title: g.title, subtitle: g.id === "rel" ? "fresh" : g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
+        <div class="sl">${vinylHTML(null, g.id)}${coverSVG("hub-" + g.id, { title: g.title, subtitle: g.id === "duet" ? "for two" : g.id === "rel" ? "fresh" : g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
         <h3>${g.title}</h3><p>${g.sub}</p>
       </button>`).join("")}</div>
   </div>`;
@@ -740,6 +741,120 @@ async function renderOTD() {
     <div class="p-actions" style="margin-top:26px"><button class="p-cta ghost" data-game="rel">All releases</button></div></div>`;
 }
 
+/* ── Split Single: compare taste with a friend through a link ──
+   Your "listening code" is a compressed summary (top artists, top songs, listener traits, name) carried
+   in the link's #fragment, which browsers never send to the website. No history or timestamps. */
+async function packCode(obj) {
+  const bytes = new Uint8Array(await new Response(new Blob([JSON.stringify(obj)]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+  let bin = ""; bytes.forEach((b) => (bin += String.fromCharCode(b)));
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function unpackCode(code) {
+  const bin = atob(code.replace(/-/g, "+").replace(/_/g, "/"));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  return JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text());
+}
+async function mySummary() {
+  let range = "1y";
+  let ar = await api("/api/top?kind=artists&limit=40&range=1y");
+  if (ar.items.length < 5) { range = "all"; ar = await api("/api/top?kind=artists&limit=40&range=all"); }
+  const [tr, prof] = await Promise.all([api(`/api/top?kind=tracks&limit=25&range=${range}`), api(`/api/play/profile?range=${range}`)]);
+  const tot = ar.items.reduce((s, a) => s + a.plays, 0) || 1;
+  return { v: 1, n: userName(), h: Math.round(prof.hours || 0), p: prof.name || "",
+    a: ar.items.map((a) => [a.artist_name, Math.round((a.plays / tot) * 1000)]),
+    t: tr.items.map((t) => [t.track_name, t.artist_name]),
+    x: prof.axes ? Object.fromEntries(Object.entries(prof.axes).map(([k, v]) => [k, v == null ? null : Math.round(v * 100)])) : {} };
+}
+function compare(me, them, myAll) {
+  const norm = (s) => s.toLowerCase().trim();
+  const mA = new Map(me.a.map(([n, w]) => [norm(n), w])), tA = new Map(them.a.map(([n, w]) => [norm(n), w]));
+  let dot = 0, m2 = 0, t2 = 0;
+  for (const [, w] of mA) m2 += w * w;
+  for (const [k, w] of tA) { t2 += w * w; if (mA.has(k)) dot += w * mA.get(k); }
+  const cos = dot / (Math.sqrt(m2 * t2) || 1);
+  const mT = new Set(me.t.map(([n, a]) => norm(n + "|" + a))), shared = them.t.filter(([n, a]) => mT.has(norm(n + "|" + a)));
+  const tOverlap = shared.length / Math.max(1, Math.min(me.t.length, them.t.length));
+  const ax = Object.keys(me.x || {}).filter((k) => me.x[k] != null && them.x && them.x[k] != null);
+  const axSim = ax.length ? 1 - ax.reduce((s, k) => s + Math.abs(me.x[k] - them.x[k]), 0) / (ax.length * 100) : 0.5;
+  const score = Math.round(100 * Math.min(1, 0.6 * Math.sqrt(cos) + 0.2 * Math.min(1, tOverlap * 3) + 0.2 * axSim));
+  const both = them.a.filter(([n]) => mA.has(norm(n))).map(([n, w]) => [n, w + mA.get(norm(n))]).sort((a, b) => b[1] - a[1]).map(([n]) => n);
+  const known = new Set((myAll || []).map(norm));
+  const forYou = them.a.filter(([n]) => !known.has(norm(n)) && !mA.has(norm(n))).slice(0, 4).map(([n]) => n);
+  const forThem = me.a.filter(([n]) => !tA.has(norm(n))).slice(0, 4).map(([n]) => n);
+  const label = score >= 80 ? "Same record, different sleeves" : score >= 60 ? "Great B-sides together" : score >= 40 ? "An interesting crossfade" : "Opposite ends of the record store";
+  return { score, label, both, shared, forYou, forThem, cos };
+}
+function splitSVG(me, them, c) {
+  const pa = pal("duet" + me.n), h2 = (pa.h + 150) % 360, pb = { a: `hsl(${h2},72%,60%)`, b: `hsl(${(h2 + 35) % 360},60%,30%)` };
+  const list = (arr, x, anchor) => arr.slice(0, 3).map((n, i) => `<text x="${x}" y="${470 + i * 26}" text-anchor="${anchor}" font-family="${SERIF}" font-size="19" fill="#f2e8d5">${esc(trunc(n, 22))}</text>`).join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
+    <rect width="600" height="600" fill="#0f0d0c"/>
+    <path d="M300,40 A260,260 0 0 0 300,560 Z" fill="${pa.b}"/><path d="M300,40 A260,260 0 0 1 300,560 Z" fill="${pb.b}"/>
+    ${Array.from({ length: 16 }, (_, i) => `<circle cx="300" cy="300" r="${250 - i * 9}" fill="none" stroke="#000" stroke-opacity=".18"/>`).join("")}
+    <path d="M300,190 A110,110 0 0 0 300,410 Z" fill="${pa.a}"/><path d="M300,190 A110,110 0 0 1 300,410 Z" fill="${pb.a}"/>
+    <circle cx="300" cy="303" r="7" fill="#0f0d0c"/>
+    <text x="300" y="278" text-anchor="middle" font-family="${SERIF}" font-size="58" fill="#17130f">${c.score}%</text>
+    <text x="300" y="338" text-anchor="middle" font-family="${SANS}" font-size="11" font-weight="800" letter-spacing="3" fill="#17130f" opacity=".7">IN SYNC</text>
+    <text x="40" y="70" font-family="${SANS}" font-size="13" font-weight="800" letter-spacing="3" fill="#f2e8d5" opacity=".75">SIDE A · ${esc(trunc(me.n, 16).toUpperCase())}</text>
+    <text x="560" y="70" text-anchor="end" font-family="${SANS}" font-size="13" font-weight="800" letter-spacing="3" fill="#f2e8d5" opacity=".75">SIDE B · ${esc(trunc(them.n, 16).toUpperCase())}</text>
+    ${c.both.length ? `<text x="300" y="440" text-anchor="middle" font-family="${SANS}" font-size="11" font-weight="800" letter-spacing="3" fill="#f2e8d5" opacity=".6">YOU BOTH PLAY</text>${list(c.both, 300, "middle")}` : ""}
+    <text x="300" y="575" text-anchor="middle" font-family="${SERIF}" font-style="italic" font-size="22" fill="#f2e8d5">${esc(c.label)}</text>
+    <text x="560" y="575" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="16" fill="#f2e8d5" opacity=".6">encore</text>
+  </svg>`;
+}
+async function renderDuet(opts = {}) {
+  STAGE().innerHTML = loading(opts.code ? "Cueing up both sides…" : "Writing your listening code…");
+  const st = S.status || {};
+  const hasData = st.counts && st.counts.plays > 0;
+  const base = MODE === "local" ? location.origin + location.pathname.replace(/index\.html$/, "") : (window.ENCORE_CONFIG || {}).publicUrl || location.origin + "/";
+  let them = null;
+  if (opts.code) { try { them = await unpackCode(opts.code); } catch { them = null; } }
+  if (opts.code && !them) { STAGE().innerHTML = `<div class="p-empty">That listening code didn't come through in one piece. Ask your friend to send it again.</div>`; return; }
+  if (them && !hasData) {
+    STAGE().innerHTML = `<div class="game" style="padding-top:6vh"><div class="p-kicker">Split Single</div><h1>${esc(them.n)} sent you their side.</h1>
+      <p class="sub2" style="font-size:17px">${esc(them.n)} is a <b>${esc(them.p || "listener")}</b> with ${fmt(them.h)} hours played. Top artists: ${them.a.slice(0, 5).map(([n]) => esc(n)).join(", ")}.</p>
+      <p class="sub2">Add your own Spotify listening to press your side and see how in sync you are.</p>
+      <div class="p-actions" style="justify-content:center"><button class="p-cta" id="duetImport">Add my Spotify data</button><button class="p-cta ghost" data-game="hub">Look around first</button></div></div>`;
+    localStorage.setItem("encorePendingDuet", opts.code);
+    $("#duetImport").onclick = () => { closePlay(); showLocalSetup(); };
+    return;
+  }
+  const me = await mySummary();
+  const code = await packCode(me), link = base + "#duet=" + code;
+  if (!them) {
+    STAGE().innerHTML = `<div class="game" style="padding-top:4vh"><div class="p-kicker">Split Single</div><h1>Press a record for two.</h1>
+      <p class="sub2" style="font-size:17px;max-width:620px;margin:0 auto 26px">Send a friend your listening code. When they open it with their own listening loaded, you both get a two-sided record of how your taste lines up.</p>
+      <div class="duet-code"><input readonly value="${esc(link)}" id="duetLink"><button class="p-cta" id="duetShare">${navigator.share ? "Share link" : "Copy link"}</button></div>
+      <p class="sub2" style="font-size:13px;margin-top:14px">Includes your name, top ${me.a.length} artists, top ${me.t.length} songs and listener traits. No history, no timestamps, nothing else.</p>
+      <div style="margin-top:34px"><div class="p-kicker" style="margin-bottom:10px">Got a friend's link?</div>
+      <div class="duet-code"><input id="duetPaste" placeholder="Paste their encore link here"><button class="p-cta ghost" id="duetGo">Compare</button></div></div></div>`;
+    $("#duetShare").onclick = async () => {
+      if (navigator.share) { try { await navigator.share({ title: "My encore listening code", text: "See how our music taste lines up on encore:", url: link }); } catch {} }
+      else { await navigator.clipboard.writeText(link); toast("Link copied. Send it to a friend."); }
+    };
+    $("#duetGo").onclick = () => { const m = $("#duetPaste").value.match(/duet=([A-Za-z0-9_-]+)/); if (m) show("duet", { code: m[1] }); else toast("That doesn't look like an encore link."); };
+    return;
+  }
+  const myAll = (await api("/api/top?kind=artists&limit=200&range=all")).items.map((a) => a.artist_name);
+  const c = compare(me, them, myAll), svg = splitSVG(me, them, c);
+  downloads.duet = [svg, 1200, 1200, `encore-split-single-${trunc(them.n, 20).replace(/\W+/g, "-")}.png`];
+  localStorage.removeItem("encorePendingDuet");
+  STAGE().innerHTML = `<div class="lc-wrap duet-result"><div class="duet-svg">${svg}</div>
+    <div class="lc-info"><div class="p-kicker">Split Single · you × ${esc(them.n)}</div><h1>${c.score}% in sync</h1>
+      <div class="say" style="color:rgba(242,232,213,.75);font-size:17px"><i class="serif">${esc(c.label)}.</i> ${c.both.length ? `You both lean on <b>${c.both.slice(0, 3).map(esc).join("</b>, <b>")}</b>.` : "Not a single artist in common. Wild."}</div>
+      ${c.shared.length ? `<div class="say" style="margin-top:12px;color:rgba(242,232,213,.75)">Your shared anthem${c.shared.length > 1 ? "s" : ""}: ${c.shared.slice(0, 3).map(([n, a]) => `<b>${esc(n)}</b> (${esc(a)})`).join(", ")}.</div>` : ""}
+      <div class="duet-cols">
+        <div><div class="p-kicker">${esc(them.n)} could put you onto</div>${c.forYou.length ? c.forYou.map((n) => `<div class="duet-item">${esc(n)}</div>`).join("") : `<div class="duet-item dim">You already know all their favorites</div>`}</div>
+        <div><div class="p-kicker">You could put them onto</div>${c.forThem.length ? c.forThem.map((n) => `<div class="duet-item">${esc(n)}</div>`).join("") : `<div class="duet-item dim">They know all of yours</div>`}</div>
+      </div>
+      <div class="p-actions">${dlButton("duet", "Save record")}<button class="p-cta ghost" id="duetBack">Send them yours</button><button class="p-cta ghost" data-game="hub">Back to the crate</button></div>
+    </div></div>`;
+  $("#duetBack").onclick = async () => {
+    if (navigator.share) { try { await navigator.share({ title: "My encore listening code", url: link }); } catch {} }
+    else { await navigator.clipboard.writeText(link); toast("Your link is copied. Send it back so they see the match too."); }
+  };
+}
+
 /* ── wiring ── */
 $("#playBtn").onclick = () => openPlay();
 $("#pClose").onclick = closePlay;
@@ -761,3 +876,12 @@ document.addEventListener("keydown", (e) => {
 }, true);
 let prz; addEventListener("resize", () => { clearTimeout(prz); prz = setTimeout(() => { if (P.view === "tm" && T && !PLAY.hidden) tmDraw(); }, 120); });
 if (location.hash === "#play") openPlay();
+function openDuetFromHash() {
+  if (!location.hash.startsWith("#duet=")) return;
+  const code = location.hash.slice(6);
+  history.replaceState(null, "", location.pathname);
+  // wait for app.js to finish detecting the mode and loading status before opening
+  const wait = setInterval(() => { if (S.status) { clearInterval(wait); openPlay("duet", { code }); } }, 150);
+}
+openDuetFromHash();
+addEventListener("hashchange", openDuetFromHash);
