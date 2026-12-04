@@ -1,0 +1,484 @@
+"use strict";
+/* encore · on-device engine.
+   When there's no encore server (e.g. the friends version on a static host), this file answers every
+   /api/* call in the browser. A friend's Spotify export is unzipped, parsed and stored in IndexedDB on
+   their own device; nothing is uploaded anywhere. Responses match server.py's shapes exactly. */
+
+const Local = (() => {
+  const STREAM = 30000, DAY_S = 86400;
+  let plays = [];            // sorted by ts, enriched with derived fields
+  let art = new Map();       // track id -> image url | null (null = looked up, none found)
+  let artistTop = new Map(); // artist -> track id of their most-played track
+  let loaded = false;
+
+  /* ── IndexedDB ── */
+  const idb = () => new Promise((ok, bad) => {
+    const r = indexedDB.open("encore", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => bad(r.error);
+  });
+  async function kvGet(k) { const db = await idb(); return new Promise((ok) => { const q = db.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => ok(q.result); q.onerror = () => ok(undefined); }); }
+  async function kvSet(k, v) { const db = await idb(); return new Promise((ok, bad) => { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(v, k); t.oncomplete = ok; t.onerror = () => bad(t.error); }); }
+
+  /* ── derived fields ── */
+  const pad = (n) => String(n).padStart(2, "0");
+  const dstr = (dt) => `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+  function enrich(p) {
+    const dt = new Date(p.ts * 1000);
+    p.d = dstr(dt); p.ym = p.d.slice(0, 7); p.y = dt.getFullYear(); p.mo = dt.getMonth();
+    p.h = dt.getHours(); p.w = (dt.getDay() + 6) % 7; p.k = p.tid || p.t + "|" + p.a; p.st = p.ms >= STREAM ? 1 : 0;
+    return p;
+  }
+  const pack = (p) => [p.ts, p.tid, p.t, p.a, p.al, p.ms, p.sk, p.sh, p.pl, p.src];
+  const unpack = (r) => enrich({ ts: r[0], tid: r[1], t: r[2], a: r[3], al: r[4], ms: r[5], sk: r[6], sh: r[7], pl: r[8], src: r[9] });
+  function reindex() {
+    plays.sort((x, y) => x.ts - y.ts);
+    const best = new Map();
+    for (const p of plays) {
+      if (!p.tid || !p.st) continue;
+      const m = best.get(p.a) || new Map();
+      m.set(p.tid, (m.get(p.tid) || 0) + 1);
+      best.set(p.a, m);
+    }
+    artistTop = new Map([...best].map(([a, m]) => [a, [...m].sort((x, y) => y[1] - x[1])[0][0]]));
+  }
+  async function load() {
+    if (loaded) return;
+    const raw = (await kvGet("plays")) || [];
+    plays = raw.map(unpack);
+    art = new Map(Object.entries((await kvGet("art")) || {}));
+    reindex();
+    loaded = true;
+  }
+  async function save() { await kvSet("plays", plays.map(pack)); }
+  let artSaveT;
+  function saveArtSoon() { clearTimeout(artSaveT); artSaveT = setTimeout(() => kvSet("art", Object.fromEntries(art)), 1500); }
+
+  /* ── album art via Spotify's public oEmbed (no login, CORS-enabled) ── */
+  const artQueue = new Set();
+  let artBusy = false, artNotifyT;
+  const realId = (id) => typeof id === "string" && /^[0-9A-Za-z]{22}$/.test(id);
+  function queueArt(ids) {
+    for (const id of ids) if (realId(id) && !art.has(id)) artQueue.add(id);
+    if (artQueue.size && !artBusy) drainArt();
+  }
+  async function drainArt() {
+    artBusy = true;
+    while (artQueue.size) {
+      const batch = [...artQueue].slice(0, 4);
+      batch.forEach((id) => artQueue.delete(id));
+      await Promise.all(batch.map(async (id) => {
+        try {
+          const r = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent("https://open.spotify.com/track/" + id)}`);
+          art.set(id, r.ok ? (await r.json()).thumbnail_url || null : null);
+        } catch {
+          // Spotify answers unknown ids (local files, removed tracks) without CORS headers, which surfaces as a
+          // network error. Remember the miss unless we're actually offline, so it isn't retried on every render.
+          if (navigator.onLine) art.set(id, null);
+        }
+      }));
+      saveArtSoon();
+      clearTimeout(artNotifyT);
+      artNotifyT = setTimeout(() => dispatchEvent(new Event("encore:art")), 1200);
+    }
+    artBusy = false;
+  }
+  function trackArt(rows) {
+    const miss = [];
+    for (const r of rows) { const u = r.track_id ? art.get(r.track_id) : null; r.image = u || null; r.image_lg = u || null; if (r.track_id && !art.has(r.track_id)) miss.push(r.track_id); }
+    queueArt(miss);
+    return rows;
+  }
+  function artistArt(rows) {
+    const miss = [];
+    for (const r of rows) { const tid = artistTop.get(r.artist_name); r.image = (tid && art.get(tid)) || null; r.genres = []; if (tid && !art.has(tid)) miss.push(tid); }
+    queueArt(miss);
+    return rows;
+  }
+
+  /* ── query helpers ── */
+  function lower(ts) { let lo = 0, hi = plays.length; while (lo < hi) { const m = (lo + hi) >> 1; if (plays[m].ts < ts) lo = m + 1; else hi = m; } return lo; }
+  const slice = (f, t) => plays.slice(lower(f), lower(t));
+  const now = () => Math.floor(Date.now() / 1000);
+  function resolveRange(q) {
+    const r = q.range || "4w", n = now();
+    if (r === "custom") return [+q.from, +q.to];
+    if (r.startsWith("year:")) { const y = +r.slice(5); return [new Date(y, 0, 1) / 1000, new Date(y + 1, 0, 1) / 1000]; }
+    if (r === "all") return [plays.length ? plays[0].ts : n - DAY_S, n + 1];
+    const days = { "24h": 1, "7d": 7, "4w": 28, "6m": 182, "1y": 365 }[r] || 28;
+    return [n - days * DAY_S, n + 1];
+  }
+  function group(rows, keyFn, init, add) {
+    const m = new Map();
+    for (const p of rows) { const k = keyFn(p); if (k == null) continue; let g = m.get(k); if (!g) m.set(k, (g = init(p))); add(g, p); }
+    return [...m.values()];
+  }
+  const byPlays = (a, b) => b.plays - a.plays || b.ms - a.ms;
+  const byMs = (a, b) => b.ms - a.ms || b.plays - a.plays;
+  function topTracks(rows) {
+    return group(rows, (p) => p.k, (p) => ({ track_id: p.tid || null, track_name: p.t, artist_name: p.a, album_name: p.al || null, plays: 0, ms: 0, first_ts: Infinity, last_ts: 0, _sk: 0, _skn: 0 }),
+      (g, p) => { g.plays += p.st; g.ms += p.ms; if (p.st && p.ts < g.first_ts) g.first_ts = p.ts; if (p.ts > g.last_ts) g.last_ts = p.ts; if (p.sk != null) { g._sk += p.sk; g._skn++; } if (!g.album_name && p.al) g.album_name = p.al; });
+  }
+  function topArtists(rows) {
+    return group(rows, (p) => p.a, (p) => ({ artist_name: p.a, plays: 0, ms: 0, _t: new Set() }), (g, p) => { g.plays += p.st; g.ms += p.ms; g._t.add(p.tid || p.t); })
+      .map((g) => { g.tracks = g._t.size; delete g._t; return g; });
+  }
+  const clean = (r) => { for (const k of Object.keys(r)) if (k[0] === "_") delete r[k]; if (r.first_ts === Infinity) r.first_ts = null; return r; };
+
+  function periodStats(f, t) {
+    const rows = slice(f, t);
+    const tr = new Set(), ar = new Set(), al = new Set(), dy = new Set();
+    let ms = 0, streams = 0, skips = 0, base = 0;
+    for (const p of rows) { ms += p.ms; streams += p.st; tr.add(p.k); ar.add(p.a); if (p.al) al.add(p.al); dy.add(p.d); if (p.sk != null) { base++; skips += p.sk; } }
+    return { ms, streams, tracks: tr.size, artists: ar.size, albums: al.size, days: dy.size, skips: base ? skips : null, skip_base: base };
+  }
+  function longest(days) {
+    let best = 0, run = 0, prev = null;
+    for (const d of days) { const dd = new Date(d + "T00:00:00"); run = prev && Math.round((dd - prev) / 864e5) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = dd; }
+    return best;
+  }
+  function current(daysDesc) {
+    if (!daysDesc.length) return 0;
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    let expect = new Date(today);
+    const first = new Date(daysDesc[0] + "T00:00:00");
+    if ((today - first) / 864e5 > 1.5) return 0;
+    if (first < today) expect.setDate(expect.getDate() - 1);
+    let n = 0;
+    for (const d of daysDesc) { if (d === dstr(expect)) { n++; expect.setDate(expect.getDate() - 1); } else break; }
+    return n;
+  }
+
+  /* ── time series ── */
+  const weekCache = new Map();
+  function weekOf(d) {
+    let w = weekCache.get(d);
+    if (!w) { const dt = new Date(d + "T00:00:00"); dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7)); w = dstr(dt); weekCache.set(d, w); }
+    return w;
+  }
+  const bucketOf = (p, b) => (b === "day" ? p.d : b === "week" ? weekOf(p.d) : p.ym + "-01");
+  function bucketKeys(f, t, b) {
+    const d = new Date(f * 1000); d.setHours(0, 0, 0, 0);
+    const end = new Date((t - 1) * 1000);
+    if (b === "week") d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    if (b === "month") d.setDate(1);
+    const keys = [];
+    while (d <= end) { keys.push(dstr(d)); if (b === "day") d.setDate(d.getDate() + 1); else if (b === "week") d.setDate(d.getDate() + 7); else d.setMonth(d.getMonth() + 1); }
+    return keys;
+  }
+  const autoBucket = (f, t) => { const days = (t - f) / DAY_S; return days <= 62 ? "day" : days <= 400 ? "week" : "month"; };
+  function series(f, t, filter, bucket) {
+    bucket = bucket || autoBucket(f, t);
+    const got = new Map();
+    for (const p of slice(f, t)) { if (filter && !filter(p)) continue; const k = bucketOf(p, bucket); const g = got.get(k) || { ms: 0, plays: 0 }; g.ms += p.ms; g.plays += p.st; got.set(k, g); }
+    return { bucket, points: bucketKeys(f, t, bucket).map((k) => ({ k, ms: (got.get(k) || {}).ms || 0, plays: (got.get(k) || {}).plays || 0 })) };
+  }
+
+  /* ── endpoints ── */
+  const R = {};
+  R.status = () => {
+    let ex = 0, demo = 0;
+    for (const p of plays) { if (p.src === "demo") demo++; else ex++; }
+    return { demo: demo > 0 && ex === 0, local: true, configured: true, connected: false,
+      user: { name: localStorage.getItem("encoreName") || "You" }, redirect_uri: null,
+      counts: { plays: plays.length, export_plays: ex, api_plays: 0, first_ts: plays.length ? plays[0].ts : null, last_ts: plays.length ? plays[plays.length - 1].ts : null },
+      last_sync: null, last_import: JSON.parse(localStorage.getItem("encoreLastImport") || "null"), poll_seconds: 0 };
+  };
+  R.overview = (q) => {
+    const [f, t] = resolveRange(q), cur = periodStats(f, t), span = t - f, prev = periodStats(f - span, f);
+    cur.span_days = Math.max(1, Math.round(span / DAY_S)); cur.from = f; cur.to = t;
+    cur.longest_streak = longest([...new Set(slice(f, t).map((p) => p.d))]);
+    const all = []; let last = null;
+    for (let i = plays.length - 1; i >= 0 && all.length < 4000; i--) if (plays[i].d !== last) { last = plays[i].d; if (!all.includes(last)) all.push(last); }
+    cur.current_streak = current(all);
+    return { current: cur, previous: prev };
+  };
+  function prevRanks(kind, f, t) {
+    const span = t - f, rows = slice(f - span, f);
+    const keyFn = kind === "artists" ? (p) => p.a : kind === "albums" ? (p) => (p.al ? p.al + "|" + p.a : null) : (p) => p.k;
+    const g = group(rows, keyFn, (p) => ({ k: keyFn(p), plays: 0 }), (x, p) => (x.plays += p.st)).sort((a, b) => b.plays - a.plays).slice(0, 300);
+    return new Map(g.map((x, i) => [x.k, i + 1]));
+  }
+  R.top = (q) => {
+    const [f, t] = resolveRange(q), kind = q.kind || "tracks", lim = Math.min(+q.limit || 50, 200), sort = q.sort === "ms" ? byMs : byPlays;
+    const rows = slice(f, t), pr = prevRanks(kind, f, t);
+    let items;
+    if (kind === "artists") items = artistArt(topArtists(rows).sort(sort).slice(0, lim)).map((r) => ({ ...r, prev_rank: pr.get(r.artist_name) || null }));
+    else if (kind === "albums") items = trackArt(group(rows, (p) => (p.al ? p.al + "|" + p.a : null), (p) => ({ album_name: p.al, artist_name: p.a, track_id: null, plays: 0, ms: 0 }),
+        (g, p) => { g.plays += p.st; g.ms += p.ms; if (p.tid && (!g.track_id || p.tid > g.track_id)) g.track_id = p.tid; }).sort(sort).slice(0, lim))
+      .map((r) => ({ ...r, prev_rank: pr.get(r.album_name + "|" + r.artist_name) || null }));
+    else items = trackArt(topTracks(rows).sort(sort).slice(0, lim).map(clean)).map((r) => ({ ...r, prev_rank: pr.get(r.track_id || r.track_name + "|" + r.artist_name) || null }));
+    return { items, range_all: q.range === "all" };
+  };
+  R.timeline = (q) => { const [f, t] = resolveRange(q); return series(f, t, null, q.bucket); };
+  R.clock = (q) => {
+    const [f, t] = resolveRange(q), grid = Array.from({ length: 7 }, () => Array(24).fill(0));
+    for (const p of slice(f, t)) grid[p.w][p.h] += p.ms;
+    return { grid };
+  };
+  R.calendar = (q) => {
+    let f, t;
+    if (q.year && q.year !== "rolling") { f = new Date(+q.year, 0, 1) / 1000; t = new Date(+q.year + 1, 0, 1) / 1000; }
+    else { const s = new Date(); s.setHours(0, 0, 0, 0); s.setDate(s.getDate() - 364); f = s / 1000; t = now() + 1; }
+    return series(f, t, null, "day");
+  };
+  R.recent = (q) => {
+    const n = Math.min(+q.limit || 40, 200);
+    return { items: trackArt(plays.slice(-n).reverse().map((p) => ({ ts: p.ts, track_id: p.tid || null, track_name: p.t, artist_name: p.a, album_name: p.al || null, ms_played: p.ms, skipped: p.sk, source: p.src }))) };
+  };
+  R.years = () => ({ years: group(plays, (p) => p.y, (p) => ({ year: p.y, ms: 0 }), (g, p) => (g.ms += p.ms)).sort((a, b) => a.year - b.year) });
+  function normPlat(rows) {
+    const out = new Map();
+    for (const [pl, ms] of rows) {
+      const p = (pl || "").toLowerCase();
+      const n = p.includes("ios") || p.includes("iphone") ? "iPhone / iOS" : p.includes("android") ? "Android" : p.includes("os x") || p.includes("mac") ? "Mac"
+        : p.includes("windows") ? "Windows" : p.includes("web") ? "Web" : ["cast", "sonos", "tv", "speaker", "partner"].some((k) => p.includes(k)) ? "Speaker / TV" : "Other";
+      out.set(n, (out.get(n) || 0) + ms);
+    }
+    return [...out].map(([name, ms]) => ({ name, ms })).sort((a, b) => b.ms - a.ms);
+  }
+  R.insights = (q) => {
+    const [f, t] = resolveRange(q), rows = slice(f, t), n = now();
+    const firstHeard = new Map();
+    for (const p of plays) if (p.st && !firstHeard.has(p.a)) firstHeard.set(p.a, p.ts);
+    const disc = group(rows.filter((p) => p.st && firstHeard.get(p.a) >= f && firstHeard.get(p.a) < t), (p) => p.a, (p) => ({ artist_name: p.a, first_ts: firstHeard.get(p.a), plays: 0 }), (g) => g.plays++)
+      .sort((a, b) => b.plays - a.plays).slice(0, 8);
+    const weeks = group(rows.filter((p) => p.st), (p) => p.k + "#" + Math.floor(p.ts / 604800), (p) => ({ k: p.k, track_id: p.tid || null, track_name: p.t, artist_name: p.a, n: 0, start_ts: p.ts }), (g, p) => { g.n++; if (p.ts < g.start_ts) g.start_ts = p.ts; });
+    const obs = group(weeks, (w) => w.k, (w) => ({ ...w, peak: 0 }), (g, w) => { if (w.n > g.peak) { g.peak = w.n; g.start_ts = w.start_ts; } }).sort((a, b) => b.peak - a.peak).slice(0, 6);
+    const forgotten = topTracks(plays).filter((x) => x.plays >= 12 && x.last_ts < n - 180 * DAY_S).sort((a, b) => b.plays - a.plays).slice(0, 8).map(clean);
+    const loyal = group(plays.filter((p) => p.st), (p) => p.a, (p) => ({ artist_name: p.a, _m: new Set(), first_ts: p.ts, last_ts: p.ts, plays: 0 }), (g, p) => { g._m.add(p.ym); g.plays++; g.last_ts = p.ts; })
+      .map((g) => { g.months = g._m.size; delete g._m; return g; }).sort((a, b) => b.months - a.months || b.plays - a.plays).slice(0, 6);
+    const sk = group(rows.filter((p) => p.sk != null), (p) => p.a, (p) => ({ artist_name: p.a, n: 0, _s: 0 }), (g, p) => { g.n++; g._s += p.sk; })
+      .filter((g) => g.n >= 15).map((g) => ({ artist_name: g.artist_name, n: g.n, rate: g._s / g.n }));
+    const plat = new Map();
+    for (const p of rows) if (p.pl) plat.set(p.pl, (plat.get(p.pl) || 0) + p.ms);
+    return { discoveries: artistArt(disc), obsessions: trackArt(obs), forgotten: trackArt(forgotten), loyal: artistArt(loyal),
+      never_skip: [...sk].sort((a, b) => a.rate - b.rate || b.n - a.n).slice(0, 5), most_skipped: [...sk].sort((a, b) => b.rate - a.rate || b.n - a.n).slice(0, 5), platforms: normPlat(plat) };
+  };
+  R.artist = (q) => {
+    const name = q.name, [f, t] = resolveRange(q), mine = plays.filter((p) => p.a === name);
+    const tot = { ms: 0, plays: 0, first_ts: null, last_ts: null, tracks: new Set(mine.map((p) => p.tid || p.t)).size };
+    for (const p of mine) { tot.ms += p.ms; tot.plays += p.st; if (tot.first_ts == null) tot.first_ts = p.ts; tot.last_ts = p.ts; }
+    const inr = { ms: 0, plays: 0 };
+    for (const p of mine) if (p.ts >= f && p.ts < t) { inr.ms += p.ms; inr.plays += p.st; }
+    const first = mine.find((p) => p.st);
+    const rank = topArtists(plays).filter((a) => a.plays > tot.plays).length + 1;
+    const tracks = trackArt(topTracks(mine).sort(byPlays).slice(0, 12).map(clean));
+    const head = artistArt([{ artist_name: name }])[0];
+    return { name, image: head.image, genres: [], total: tot, in_range: inr, first: first ? { track_name: first.t, ts: first.ts } : null, rank, tracks,
+      history: series(tot.first_ts || now(), now() + 1, (p) => p.a === name) };
+  };
+  R.track = (q) => {
+    const match = q.id ? (p) => p.tid === q.id : (p) => p.t === q.name && p.a === q.artist;
+    const mine = plays.filter(match);
+    if (!mine.length) return { error: "not found" };
+    const tt = topTracks(mine)[0], skN = mine.filter((p) => p.sk != null);
+    const r = trackArt([clean({ ...tt, track_id: mine.find((p) => p.tid)?.tid || null, skip_rate: skN.length ? skN.reduce((s, p) => s + p.sk, 0) / skN.length : null, first_ts: mine[0].ts })])[0];
+    r.rank = topTracks(plays).filter((x) => x.plays > r.plays).length + 1;
+    r.history = series(mine[0].ts, now() + 1, match);
+    return r;
+  };
+  R.search = (q) => {
+    const s = (q.q || "").trim().toLowerCase();
+    if (s.length < 1) return { artists: [], tracks: [] };
+    const artists = topArtists(plays.filter((p) => p.a.toLowerCase().includes(s))).sort(byPlays).slice(0, 6).map((a) => ({ artist_name: a.artist_name, plays: a.plays }));
+    const tracks = topTracks(plays.filter((p) => p.t.toLowerCase().includes(s))).sort(byPlays).slice(0, 8).map((x) => ({ track_id: x.track_id, track_name: x.track_name, artist_name: x.artist_name, plays: x.plays }));
+    return { artists: artistArt(artists), tracks: trackArt(tracks) };
+  };
+  R.now = () => ({ playing: false });
+
+  /* play mode */
+  const SEASONS = ["Winter", "Winter", "Spring", "Spring", "Spring", "Summer", "Summer", "Summer", "Autumn", "Autumn", "Autumn", "Winter"];
+  const seedOf = (s) => [...String(s)].reduce((a, c, i) => a + c.charCodeAt(0) * (i + 1), 0);
+  R["play/eras"] = () => {
+    const quarters = new Map(), overall = new Map();
+    for (const p of plays) {
+      if (!p.st) continue;
+      const k = p.y * 4 + Math.floor(p.mo / 3);
+      const m = quarters.get(k) || new Map(); m.set(p.a, (m.get(p.a) || 0) + 1); quarters.set(k, m);
+      overall.set(p.a, (overall.get(p.a) || 0) + 1);
+    }
+    const grand = [...overall.values()].reduce((a, b) => a + b, 0) || 1;
+    const picks = [];
+    for (const k of [...quarters.keys()].sort((a, b) => a - b)) {
+      const m = quarters.get(k), total = [...m.values()].reduce((a, b) => a + b, 0);
+      if (total < 25) continue;
+      let best = null, bs = 0;
+      for (const [a, n] of m) { if (n < 8) continue; const sh = n / total, sc = sh * Math.sqrt(sh / (overall.get(a) / grand)); if (sc > bs) { bs = sc; best = a; } }
+      if (best) picks.push([k, best]);
+    }
+    const merged = [];
+    for (const [k, a] of picks) { const last = merged[merged.length - 1]; if (last && last.artist === a) last.end = k; else merged.push({ artist: a, start: k, end: k }); }
+    const eras = merged.slice(-14).map((m) => {
+      const y0 = Math.floor(m.start / 4), q0 = m.start % 4, y1 = Math.floor(m.end / 4), q1 = m.end % 4;
+      const f = new Date(y0, q0 * 3, 1) / 1000, t = Math.min(new Date(y1, q1 * 3 + 3, 1) / 1000, now() + 1);
+      const rows = slice(f, t);
+      const ms = rows.reduce((s, p) => s + p.ms, 0), pl = rows.reduce((s, p) => s + p.st, 0);
+      const arts = topArtists(rows).sort(byPlays).slice(0, 4).map((a) => ({ artist_name: a.artist_name, plays: a.plays }));
+      const tracks = trackArt(topTracks(rows).sort(byPlays).slice(0, 5).map((x) => ({ track_id: x.track_id, track_name: x.track_name, artist_name: x.artist_name, plays: x.plays })));
+      const lead = rows.filter((p) => p.a === m.artist).reduce((s, p) => s + p.st, 0);
+      const anthem = tracks.find((x) => x.artist_name === m.artist) || tracks[0] || null;
+      const season = SEASONS[q0 * 3 + 1], a = m.artist, an = anthem ? anthem.track_name : a;
+      const titles = [`The ${a} Era`, `${season} of “${an}”`, `Life According to ${a}`, `${a} on Repeat`, `“${an}” & Other Obsessions`, `Songs for ${season} Nights`];
+      return { artist: a, from: f, to: t, title: titles[seedOf(a + f) % titles.length], season, ms, plays: pl, share: lead / Math.max(1, pl), artists: arts, tracks, anthem };
+    });
+    return { eras };
+  };
+  R["play/firsts"] = (q) => {
+    const n = Math.min(+q.n || 5, 10);
+    const pool = topTracks(plays).filter((x) => x.plays >= 8).sort(byPlays).slice(0, 250).map(clean);
+    const mn = plays.length ? plays[0].ts : 0, mx = plays.length ? plays[plays.length - 1].ts : 0;
+    const late = pool.filter((x) => x.first_ts && x.first_ts > mn + 14 * DAY_S), src = late.length >= n ? late : pool;
+    const picks = [...src].sort(() => Math.random() - 0.5).slice(0, n);
+    for (const x of picks) {
+      const i = lower(x.first_ts) - 1, b = plays[i];
+      x.before = b && b.ts > x.first_ts - 3 * 3600 ? { track_name: b.t, artist_name: b.a } : null;
+    }
+    return { rounds: trackArt(picks), min_ts: mn, max_ts: mx };
+  };
+  const ARCH = { night: ["Nocturnal", "Night Owl", "Your best listening happens after dark."], loyal: ["Faithful", "Devotee", "You find your artists and you stay."],
+    explore: ["Restless", "Wanderer", "Always one new artist away from a new favorite."], repeat: ["Obsessive", "Looper", "When a song hits, you wear the grooves out."],
+    patient: ["Patient", "Completionist", "You let songs finish. Rare these days."], weekend: ["Saturday", "Weekender", "Music is how you mark time off."] };
+  R["play/profile"] = (q) => {
+    const [f, t] = resolveRange(q), rows = slice(f, t);
+    const st = periodStats(f, t);
+    if (!st.streams) return { empty: true };
+    let night = 0, wk = 0, skS = 0, skN = 0;
+    for (const p of rows) { if (p.h >= 22 || p.h < 4) night += p.ms; if (p.w >= 5) wk += p.ms; if (p.sk != null) { skS += p.sk; skN++; } }
+    const arts = topArtists(rows).sort(byPlays), top5 = arts.slice(0, 5).reduce((s, a) => s + a.plays, 0);
+    const c = (v) => Math.max(0, Math.min(1, v)), ms = st.ms || 1, skip = skN ? skS / skN : null;
+    const axes = { night: c(night / ms / 0.35), loyal: c((top5 / st.streams - 0.2) / 0.6), explore: c((st.artists / st.streams) * 100 / 20),
+      repeat: c((st.streams / Math.max(1, st.tracks) - 1) / 14), patient: skip == null ? null : c((1 - skip - 0.5) / 0.5), weekend: c((wk / ms - 0.2) / 0.25) };
+    const ranked = Object.keys(axes).filter((k) => axes[k] != null).sort((a, b) => axes[b] - axes[a]);
+    const hours = ms / 3.6e6, rarity = hours < 50 ? "Common" : hours < 200 ? "Uncommon" : hours < 600 ? "Rare" : hours < 1500 ? "Epic" : "Legendary";
+    const wkG = group(rows.filter((p) => p.st), (p) => p.k + "#" + Math.floor(p.ts / 604800), (p) => ({ track_name: p.t, artist_name: p.a, n: 0 }), (g) => g.n++).sort((a, b) => b.n - a.n)[0];
+    const hrs = Array(24).fill(0); rows.forEach((p) => (hrs[p.h] += p.ms));
+    return { axes, name: ARCH[ranked[1]][0] + " " + ARCH[ranked[0]][1], blurb: ARCH[ranked[0]][2], primary: ranked[0], secondary: ranked[1], rarity, hours,
+      plays: st.streams, artists: st.artists, tracks: st.tracks, skip_rate: skip, top_artist: arts[0] ? arts[0].artist_name : null, obsession: wkG || null, peak_hour: hrs.indexOf(Math.max(...hrs)) };
+  };
+
+  /* ── import: unzip in the browser, parse Spotify's JSON ── */
+  async function inflate(bytes) {
+    const ds = new DecompressionStream("deflate-raw");
+    return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer());
+  }
+  async function unzip(buf) {
+    const u8 = new Uint8Array(buf), dv = new DataView(buf), out = [];
+    let eocd = -1;
+    for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error("That zip file looks damaged.");
+    let p = dv.getUint32(eocd + 16, true);
+    const count = dv.getUint16(eocd + 10, true), dec = new TextDecoder();
+    for (let n = 0; n < count; n++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) break;
+      const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+      const nlen = dv.getUint16(p + 28, true), elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+      const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
+      p += 46 + nlen + elen + clen;
+      const base = name.split("/").pop();
+      if (!/\.json$/i.test(base) || !/Streaming_?History/.test(base) || /Video/.test(base)) continue;
+      const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+      const data = u8.subarray(start, start + csize);
+      out.push({ name: base, text: dec.decode(method === 8 ? await inflate(data) : data) });
+    }
+    return out;
+  }
+  function parse(records) {
+    const out = [];
+    for (const r of records) {
+      if (!r || typeof r !== "object") continue;
+      if ("ts" in r) {
+        const name = r.master_metadata_track_name;
+        if (!name) continue;
+        const uri = r.spotify_track_uri || "";
+        out.push({ ts: Math.floor(Date.parse(r.ts) / 1000), tid: uri.startsWith("spotify:track:") ? uri.slice(14) : null, t: name, a: r.master_metadata_album_artist_name || "Unknown",
+          al: r.master_metadata_album_album_name || null, ms: +r.ms_played || 0, sk: r.skipped == null ? null : r.skipped ? 1 : 0, sh: r.shuffle == null ? null : r.shuffle ? 1 : 0,
+          pl: r.platform || null, src: "ext" });
+      } else if ("endTime" in r && "trackName" in r) {
+        if ((r.artistName || "Unknown Artist") === "Unknown Artist" && (r.trackName || "Unknown Track") === "Unknown Track") continue;
+        out.push({ ts: Math.floor(Date.parse(r.endTime.replace(" ", "T") + ":00Z") / 1000), tid: null, t: r.trackName, a: r.artistName || "Unknown", al: null, ms: +r.msPlayed || 0, sk: null, sh: null, pl: null, src: "basic" });
+      }
+    }
+    return out;
+  }
+  function merge(incoming) {
+    // exact duplicates (re-importing the same file) are skipped
+    const seen = new Set(plays.map((p) => p.k + "@" + p.ts));
+    let added = 0, dup = 0;
+    for (const p of incoming) { enrich(p); const key = p.k + "@" + p.ts; if (seen.has(key)) { dup++; continue; } seen.add(key); plays.push(p); added++; }
+    // "Account data" history (minute precision, no ids) overlaps the extended history: keep the extended rows
+    const ext = new Map();
+    for (const p of plays) if (p.src === "ext") { const k = p.t + "|" + p.a; (ext.get(k) || ext.set(k, []).get(k)).push(p.ts); }
+    if (ext.size) {
+      const before = plays.length;
+      plays = plays.filter((p) => p.src !== "basic" || !(ext.get(p.t + "|" + p.a) || []).some((ts) => Math.abs(ts - p.ts) <= 120));
+      const removed = before - plays.length; added -= removed; dup += removed;
+    }
+    reindex();
+    return { added: Math.max(0, added), dup };
+  }
+  async function importFile(file) {
+    const buf = await file.arrayBuffer(), u8 = new Uint8Array(buf);
+    const files = u8[0] === 0x50 && u8[1] === 0x4b ? await unzip(buf) : [{ name: file.name, text: new TextDecoder().decode(u8) }];
+    const totals = { added: 0, merged: 0, dup: 0, files: 0 };
+    let incoming = [];
+    for (const f of files) {
+      let recs; try { recs = JSON.parse(f.text.replace(/^﻿/, "")); } catch { continue; }
+      if (!Array.isArray(recs)) continue;
+      incoming = incoming.concat(parse(recs)); totals.files++;
+    }
+    if (plays.some((p) => p.src === "demo")) plays = plays.filter((p) => p.src !== "demo");  // real data replaces demo
+    const r = merge(incoming);
+    totals.added = r.added; totals.dup = r.dup;
+    await save();
+    localStorage.setItem("encoreLastImport", JSON.stringify({ at: now(), ...totals }));
+    return totals;
+  }
+
+  /* ── demo data for friends still waiting on their export ── */
+  const DEMO = [["Velvet Lanterns", ["Glasshouse", "Low Tide Choir", "Copper Moon", "Hallway Light", "Paper Planets", "Wavelength"]], ["Mira Okafor", ["Saltwater", "Northbound", "Fever Dream", "Quiet Riot Girl", "Satellites"]],
+    ["Kitsune Drive", ["Neon Rain", "Night Bus", "Afterhours", "Pixel Heart", "Overpass", "Crosswalk"]], ["The Hollow Pines", ["Cedar", "Smoke Signals", "Old Roads", "Kindling"]],
+    ["Sable & Rook", ["Ink", "Two Moons", "Cathedral", "Brass Lungs", "Undertow"]], ["Juniper Vale", ["Orchard", "Golden Hour", "Linen", "Featherweight"]], ["DJ Lumen", ["Strobe", "Bassline Prayer", "4AM", "Polaroid"]],
+    ["Ana Castell", ["Mar Abierto", "Lenta", "Ciudad Dormida", "Faro"]], ["Static Bloom", ["Radio Silence", "Overgrown", "Fuzz Pedal Love"]], ["Theo Marlowe", ["Ballad of the Ferry", "Cold Coffee", "Late Bloomer", "Elm Street"]],
+    ["Tidepool Club", ["Tropic", "Heatwave Sunday"]], ["Noor", ["Desert Bloom", "Halcyon", "Mirage", "Starlit"]], ["Black Coral", ["Depths", "Pressure", "Bioluminescent"]], ["Ellis Park", ["Summer Job", "Bike Lights", "Graduation"]], ["Yume Tanaka", ["Hanabi", "Last Train", "Kissaten"]]];
+  async function loadDemo() {
+    let s = 7; const r = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const gauss = () => Math.sqrt(-2 * Math.log(r() || 1e-9)) * Math.cos(2 * Math.PI * r());
+    const pick = (w) => { const tot = w.reduce((a, b) => a + b, 0); let x = r() * tot; for (let i = 0; i < w.length; i++) { x -= w[i]; if (x <= 0) return i; } return w.length - 1; };
+    const HW = [1, .5, .3, .2, .1, .1, .4, 1, 2, 2.5, 2.5, 2.4, 2.2, 2.3, 2.5, 2.8, 3, 3.2, 3.4, 3.6, 3.8, 3.4, 2.6, 1.6];
+    const n = now(), start = n - 3 * 365 * DAY_S, weights = DEMO.map(() => r() ** 2);
+    const eras = DEMO.map((_, i) => [i < 4 ? 0 : Math.floor(r() * 1080), 120 + Math.floor(r() * 580)]);
+    const out = [];
+    for (let d = 0; d < 3 * 365; d++) {
+      const cnt = Math.max(0, Math.round(32 + gauss() * 14));
+      for (let j = 0; j < cnt; j++) {
+        const ts = start + d * DAY_S + pick(HW) * 3600 + Math.floor(r() * 3600);
+        if (ts > n) continue;
+        const ai = pick(DEMO.map((_, i) => weights[i] * (d < eras[i][0] ? 0 : d <= eras[i][0] + eras[i][1] ? 2.5 : 0.2)));
+        const [artist, songs] = DEMO[ai], si = Math.min(Math.floor(-Math.log(r() || 1e-9) / 0.7), songs.length - 1);
+        const dur = 150000 + ([...songs[si]].reduce((a, c) => a + c.charCodeAt(0), 0) * 997) % 120000, sk = r() < 0.12 + 0.03 * si;
+        out.push({ ts, tid: "demo" + ai + "_" + si, t: songs[si], a: artist, al: artist + " — LP", ms: sk ? 3000 + Math.floor(r() * 37000) : dur, sk: sk ? 1 : 0, sh: r() < 0.6 ? 1 : 0,
+          pl: ["iOS 18.1 (iPhone15,2)", "OS X 15.0 [arm 2]", "web_player", "Partner sonos"][Math.floor(r() * 4)], src: "demo" });
+      }
+    }
+    plays = out.map(enrich);
+    reindex();
+    await save();
+  }
+  async function wipe() { plays = []; art = new Map(); await kvSet("plays", []); await kvSet("art", {}); localStorage.removeItem("encoreLastImport"); }
+
+  /* ── router ── */
+  async function handle(path, opts = {}) {
+    await load();
+    const u = new URL(path, location.href), route = u.pathname.replace(/^.*\/api\//, ""), q = Object.fromEntries(u.searchParams);
+    if (route === "import") return importFile(opts.body);
+    if (route === "local/demo") { await loadDemo(); return { ok: true }; }
+    if (route === "local/wipe") { await wipe(); return { ok: true }; }
+    if (route === "sync" || route === "logout" || route === "config") return { ok: true };
+    const fn = R[route];
+    if (!fn) throw new Error("Unknown endpoint " + route);
+    return fn(q);
+  }
+  return { handle, load };
+})();
