@@ -677,7 +677,9 @@ async function importFiles(files) {
   }
   toast(tot.files ? `Imported ${fmt(tot.added)} new plays from ${tot.files} file(s)` + (tot.merged ? `, upgraded ${fmt(tot.merged)} live plays` : "") + (tot.dup ? `, skipped ${fmt(tot.dup)} duplicates` : "") : "No Spotify streaming history found in that file", 7000);
   $("#setup").hidden = true;
-  loadAll(); pollStatus();
+  loadAll(); await pollStatus();
+  const pend = localStorage.getItem("encorePendingDuet");
+  if (pend && tot.files) openPlay("duet", { code: pend });
 }
 
 /* ── events ── */

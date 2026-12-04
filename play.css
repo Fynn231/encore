@@ -252,3 +252,11 @@
   .track-one.flip { grid-template-columns: 1fr; } .track-one.flip .vinyl { order: 0; }
   .feat { grid-template-columns: 90px 1fr; } .feat-art svg, .otd-stack { width: 90px; height: 90px; } .otd-stack .vinyl { width: 72px; }
 }
+
+/* split single */
+.duet-code { display: flex; gap: 10px; max-width: 640px; margin: 0 auto; }
+.duet-code input { flex: 1; min-width: 0; background: rgba(242,232,213,.06); border: 1px solid rgba(242,232,213,.18); border-radius: 99px; padding: 11px 18px; color: var(--cream); font: 13px ui-monospace, Menlo, monospace; outline: none; }
+.duet-svg svg { width: min(440px, 84vw); height: auto; display: block; box-shadow: 0 30px 70px rgba(0,0,0,.6); border-radius: 4px; }
+.duet-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 22px; }
+.duet-item { font-family: var(--serif); font-size: 20px; padding: 5px 0; border-bottom: 1px solid rgba(242,232,213,.08); }
+.duet-item.dim { font-size: 14px; color: rgba(242,232,213,.45); font-family: var(--font); }
