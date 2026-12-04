@@ -756,7 +756,12 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
     document.body.classList.add("local");
     $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="name">Name on your covers…</button>
       <button data-act="demo">Load demo data</button><button data-act="wipe" class="danger">Delete my data from this device</button>`;
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+    if ("serviceWorker" in navigator) {
+      // when an updated version takes over, reload once so old and new files never mix (skipped on a first-ever visit)
+      const hadController = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !window._swReloaded) { window._swReloaded = true; location.reload(); } });
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    }
     const msg = await Local.callback();
     if (msg) toast(msg, 7000);
   }
