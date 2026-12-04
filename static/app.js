@@ -388,6 +388,25 @@ function renderTimeline() {
   $("#timelineSub").textContent = peak && Math.max(...vals) > 0 ? `${S.metric === "ms" ? "Minutes" : "Streams"} ${per} · peak ${bucketLabel(peak.k, tl.bucket, true)}` : "";
 }
 
+/* ── fresh pressings: today's Single, this week's EP, On this day ── */
+async function loadFresh() {
+  try {
+    const r = await api("/api/play/releases");
+    const el = $("#fresh"), d0 = r.days[0], w0 = r.weeks[0], m1 = r.months[1] || r.months[0];
+    if (!d0) { el.hidden = true; return; }
+    const tile = (go, kicker, title, sub, img, seed) => `<button class="fresh-tile" ${go}>
+      <div class="art" style="${artStyle(img, seed)}">${img ? "" : esc(initials(seed))}</div>
+      <div style="min-width:0"><div class="fk">${kicker}</div><div class="t1">${esc(title)}</div><div class="t2">${esc(sub)}</div></div><span class="go">▶</span></button>`;
+    el.innerHTML = `<div class="fresh-head"><h2>Fresh pressings</h2><span class="sub">New records from your listening, every day</span></div><div class="fresh-row">
+      ${tile(`data-fresh="single" data-date="${d0.date}"`, d0.date === r.today ? "Today's single" : "Latest single", (d0.top || {}).track_name || d0.label, `${d0.label} · ${fmtMin(d0.ms)} min`, (d0.top || {}).image, (d0.top || {}).track_name || "single")}
+      ${w0 ? tile(`data-fresh="ep" data-date="${w0.date}"`, "This week's EP", w0.label, `${fmtMin(w0.ms)} min so far`, (w0.top || {}).image, w0.label) : ""}
+      ${r.on_this_day_years.length ? tile(`data-fresh="otd"`, "On this day", `${r.on_this_day_years.length} year${r.on_this_day_years.length > 1 ? "s" : ""} of ${new Date().toLocaleDateString(undefined, { month: "long", day: "numeric" })}`, `What you played in ${r.on_this_day_years.slice(0, 2).join(" & ")}`, null, "On this day")
+        : m1 ? tile(`data-fresh="lp" data-from="${m1.from}" data-to="${m1.to}" data-label="${esc(m1.label)}"`, "Monthly LP", m1.label, `${fmtMin(m1.ms)} min`, (m1.top || {}).image, m1.label) : ""}
+    </div>`;
+    el.hidden = false;
+  } catch { $("#fresh").hidden = true; }
+}
+
 /* ── data loading ── */
 async function loadCalendar() {
   const cal = await api(`/api/calendar?year=${S.calYear}`);
@@ -408,6 +427,7 @@ async function loadAll() {
   renderTopArtists(ta.items); renderTopTracks(tt.items); renderAlbums(al.items);
   renderClock(clock.grid); renderSide(ins); renderInsights(ins); renderRecent(rec.items);
   renderCalYears(yrs.years); renderNow();
+  loadFresh();
   loadCalendar();
 }
 
@@ -647,6 +667,8 @@ document.addEventListener("click", (e) => {
   if (ao) { e.preventDefault(); return openArtist(ao.dataset.artistOpen); }
   const tr = t.closest("[data-track]");
   if (tr) return openTrack(tr.dataset.track, tr.dataset.name, tr.dataset.artist);
+  const fr = t.closest("[data-fresh]");
+  if (fr) { const k = fr.dataset.fresh; openPlay(k === "lp" ? "liner" : k, k === "lp" ? { range: { from: +fr.dataset.from, to: +fr.dataset.to }, label: fr.dataset.label } : { date: fr.dataset.date }); return; }
   const pi = t.closest("[data-pi]");
   if (pi) return choosePalette(+pi.dataset.pi);
   const cp = t.closest("[data-copy]");

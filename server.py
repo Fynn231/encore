@@ -284,8 +284,23 @@ def insert_play(c, p):
         if _match(c, p, 180, 180, ""):
             return "dup"
     else:
-        if _match(c, p, 2, 2, "AND source!='api'"):
+        if not p.get("track_id"):
+            # older "Account data" history: minute-precision times and no ids, so allow two minutes either way
+            if c.execute("SELECT 1 FROM plays WHERE track_name=? AND artist_name=? AND ts BETWEEN ? AND ? LIMIT 1",
+                         (p["track_name"], p["artist_name"], p["ts"] - 120, p["ts"] + 120)).fetchone():
+                return "dup"
+        elif _match(c, p, 2, 2, "AND source!='api'"):
             return "dup"
+        if p.get("track_id"):
+            # an extended-history row replaces a matching "Account data" row imported earlier
+            basic = c.execute("""SELECT id FROM plays WHERE track_id IS NULL AND track_name=? AND artist_name=?
+                AND ts BETWEEN ? AND ? LIMIT 1""", (p["track_name"], p["artist_name"], p["ts"] - 120, p["ts"] + 120)).fetchone()
+            if basic:
+                c.execute("""UPDATE plays SET ts=?, track_id=?, album_name=?, ms_played=?, skipped=?, shuffle=?, reason_start=?,
+                    reason_end=?, platform=?, country=?, offline=? WHERE id=?""",
+                    (p["ts"], p["track_id"], p.get("album_name"), p["ms_played"], p.get("skipped"), p.get("shuffle"),
+                     p.get("reason_start"), p.get("reason_end"), p.get("platform"), p.get("country"), p.get("offline"), basic["id"]))
+                return "merged"
         row = _match(c, p, 180, 180, "AND source='api'")
         if row:
             c.execute(
@@ -997,6 +1012,147 @@ def api_play_profile(q):
             "peak_hour": peak["h"] if peak else None}
 
 
+
+# ── wraps: daily Singles, weekly EPs, monthly LPs, On this day ──
+
+def _period(kind, d):
+    if kind == "week":
+        d = d - timedelta(days=d.weekday())
+        f = datetime(d.year, d.month, d.day)
+        return f, f + timedelta(days=7), f - timedelta(days=7)
+    if kind == "month":
+        f = datetime(d.year, d.month, 1)
+        t = (f.replace(day=28) + timedelta(days=4)).replace(day=1)
+        p = (f - timedelta(days=1)).replace(day=1)
+        return f, t, p
+    f = datetime(d.year, d.month, d.day)
+    return f, f + timedelta(days=1), f - timedelta(days=1)
+
+
+def _period_label(kind, f):
+    if kind == "week":
+        return "Week of " + f.strftime("%b %-d, %Y")
+    if kind == "month":
+        return f.strftime("%B %Y")
+    return f.strftime("%A, %B %-d")
+
+
+def api_play_wrap(q):
+    kind = q.get("kind", "day")
+    d = date.fromisoformat(q["date"]) if q.get("date") else date.today()
+    F, T, PF = _period(kind, d)
+    f, t, pf = int(F.timestamp()), int(T.timestamp()), int(PF.timestamp())
+    c = db()
+    rows = [dict(r) for r in c.execute("""SELECT ts, track_id, track_name, artist_name, album_name, ms_played FROM plays
+        WHERE ts>=? AND ts<? ORDER BY ts""", (f, t))]
+    prev = dict(c.execute(f"SELECT COALESCE(SUM(ms_played),0) ms, COALESCE(SUM(ms_played>={STREAM_MS}),0) plays FROM plays WHERE ts>=? AND ts<?", (pf, f)).fetchone())
+    out = {"kind": kind, "date": F.date().isoformat(), "from": f, "to": t, "label": _period_label(kind, F), "prev": prev, "empty": not rows}
+    if not rows:
+        return out
+    key = lambda r: r["track_id"] or (r["track_name"] + "|" + r["artist_name"])
+    tracks, artists, hours, days = {}, {}, [0] * 24, {}
+    for r in rows:
+        st = r["ms_played"] >= STREAM_MS
+        g = tracks.setdefault(key(r), {"track_id": r["track_id"], "track_name": r["track_name"], "artist_name": r["artist_name"], "album_name": r["album_name"], "plays": 0, "ms": 0})
+        g["plays"] += st; g["ms"] += r["ms_played"]
+        a = artists.setdefault(r["artist_name"], {"artist_name": r["artist_name"], "plays": 0, "ms": 0})
+        a["plays"] += st; a["ms"] += r["ms_played"]
+        lt = datetime.fromtimestamp(r["ts"])
+        hours[lt.hour] += r["ms_played"]
+        dk = lt.date().isoformat()
+        days[dk] = days.get(dk, 0) + r["ms_played"]
+    top = sorted(tracks.values(), key=lambda x: (-x["plays"], -x["ms"]))
+    tart = sorted(artists.values(), key=lambda x: (-x["plays"], -x["ms"]))
+    # brand-new this period: first-ever stream falls inside it
+    new_keys = {r[0] for r in c.execute(f"""SELECT COALESCE(track_id, track_name||'|'||artist_name) k FROM plays WHERE ms_played>={STREAM_MS}
+        GROUP BY k HAVING MIN(ts)>=? AND MIN(ts)<?""", (f, t))}
+    new_artists = [r[0] for r in c.execute(f"""SELECT artist_name FROM plays WHERE ms_played>={STREAM_MS}
+        GROUP BY artist_name HAVING MIN(ts)>=? AND MIN(ts)<? ORDER BY COUNT(*) DESC""", (f, t))]
+    fresh = [x for k, x in tracks.items() if k in new_keys and x["plays"] > 0]
+    fresh.sort(key=lambda x: -x["plays"])
+    b_side = fresh[0] if fresh and fresh[0] is not top[0] else (top[1] if len(top) > 1 else None)
+    # listening sessions: a gap of 20+ minutes between songs starts a new one
+    best, s_start, prev_end = (0, None), None, None
+    for r in rows:
+        start = r["ts"] - r["ms_played"] / 1000
+        if prev_end is None or start - prev_end > 1200:
+            s_start = start
+        prev_end = r["ts"]
+        if prev_end - s_start > best[0]:
+            best = (prev_end - s_start, s_start)
+    attach_track_art(top[:6])
+    if b_side:
+        attach_track_art([b_side])
+    attach_artist_art(tart[:5])
+    first, last = rows[0], rows[-1]
+    out.update({
+        "ms": sum(r["ms_played"] for r in rows), "plays": sum(r["ms_played"] >= STREAM_MS for r in rows),
+        "tracks": len(tracks), "artists": len(artists), "top_tracks": top[:6], "top_artists": tart[:5],
+        "a_side": top[0], "b_side": b_side, "b_side_new": bool(fresh) and b_side is fresh[0],
+        "new_tracks": len(new_keys), "new_artists": new_artists[:6], "new_artist_count": len(new_artists),
+        "peak_hour": hours.index(max(hours)), "hours": hours,
+        "days": [{"d": k, "ms": v} for k, v in sorted(days.items())],
+        "session": {"secs": round(best[0]), "start": round(best[1]) if best[1] else None},
+        "first": {"track_name": first["track_name"], "artist_name": first["artist_name"], "ts": first["ts"]},
+        "last": {"track_name": last["track_name"], "artist_name": last["artist_name"], "ts": last["ts"]},
+    })
+    return out
+
+
+def api_play_releases(q):
+    c = db()
+    now = int(time.time())
+
+    def top_of(f, t):
+        r = c.execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name FROM plays WHERE ts>=? AND ts<?
+            GROUP BY COALESCE(track_id, track_name||'|'||artist_name) ORDER BY SUM(ms_played>={STREAM_MS}) DESC, SUM(ms_played) DESC LIMIT 1""", (f, t)).fetchone()
+        return dict(r) if r else None
+
+    def collect(kind, expr, since, limit):
+        out = []
+        for r in c.execute(f"""SELECT {expr} k, SUM(ms_played) ms, SUM(ms_played>={STREAM_MS}) plays FROM plays
+            WHERE ts>=? GROUP BY k ORDER BY k DESC LIMIT ?""", (since, limit)):
+            F, T, _ = _period(kind, date.fromisoformat(r["k"]))
+            out.append({"date": r["k"], "label": _period_label(kind, F), "ms": r["ms"], "plays": r["plays"],
+                        "from": int(F.timestamp()), "to": int(T.timestamp()), "top": top_of(int(F.timestamp()), int(T.timestamp()))})
+        return out
+
+    days = collect("day", bucket_expr("day"), now - 40 * 86400, 21)
+    weeks = collect("week", bucket_expr("week"), now - 120 * 86400, 12)
+    months = collect("month", bucket_expr("month"), 0, 36)
+    for group in (days, weeks, months):
+        attach_track_art([g["top"] for g in group if g["top"]])
+    today = date.today()
+    otd = [r[0] for r in c.execute("""SELECT DISTINCT strftime('%Y',ts,'unixepoch','localtime') y FROM plays
+        WHERE strftime('%m-%d',ts,'unixepoch','localtime')=? AND strftime('%Y',ts,'unixepoch','localtime')<? ORDER BY y DESC""",
+        (today.strftime("%m-%d"), str(today.year)))]
+    return {"today": today.isoformat(), "days": days, "weeks": weeks, "months": months, "on_this_day_years": [int(y) for y in otd]}
+
+
+def api_play_onthisday(q):
+    d = date.fromisoformat(q["date"]) if q.get("date") else date.today()
+    c = db()
+    out = []
+    for y in range(d.year - 1, d.year - 16, -1):
+        try:
+            F = datetime(y, d.month, d.day)
+        except ValueError:
+            continue  # Feb 29
+        f, t = int(F.timestamp()), int((F + timedelta(days=1)).timestamp())
+        tot = c.execute(f"SELECT SUM(ms_played) ms, SUM(ms_played>={STREAM_MS}) plays FROM plays WHERE ts>=? AND ts<?", (f, t)).fetchone()
+        if not tot["ms"]:
+            continue
+        tr = attach_track_art([dict(r) for r in c.execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name, SUM(ms_played>={STREAM_MS}) plays
+            FROM plays WHERE ts>=? AND ts<? GROUP BY COALESCE(track_id, track_name||'|'||artist_name) ORDER BY plays DESC, SUM(ms_played) DESC LIMIT 3""", (f, t))])
+        wk = c.execute(f"""SELECT track_name, artist_name, COUNT(*) n FROM plays WHERE ts>=? AND ts<? AND ms_played>={STREAM_MS}
+            GROUP BY COALESCE(track_id, track_name||'|'||artist_name) ORDER BY n DESC LIMIT 1""", (f - 3 * 86400, t + 3 * 86400)).fetchone()
+        still = c.execute(f"SELECT COUNT(*) FROM plays WHERE track_name=? AND artist_name=? AND ts>=? AND ms_played>={STREAM_MS}",
+                          (tr[0]["track_name"], tr[0]["artist_name"], int(time.time()) - 30 * 86400)).fetchone()[0] if tr else 0
+        out.append({"year": y, "years_ago": d.year - y, "ms": tot["ms"], "plays": tot["plays"], "tracks": tr,
+                    "week_obsession": dict(wk) if wk else None, "still_playing": still})
+    return {"date": d.isoformat(), "years": out}
+
+
 # ───────────────────────────── demo data ─────────────────────────────
 
 DEMO_ARTISTS = [
@@ -1068,7 +1224,8 @@ ROUTES = {
     "/api/clock": api_clock, "/api/calendar": api_calendar, "/api/recent": api_recent, "/api/years": api_years,
     "/api/insights": api_insights, "/api/artist": api_artist, "/api/track": api_track, "/api/search": api_search,
     "/api/now": api_now, "/api/play/eras": api_play_eras, "/api/play/firsts": api_play_firsts,
-    "/api/play/profile": api_play_profile,
+    "/api/play/profile": api_play_profile, "/api/play/wrap": api_play_wrap, "/api/play/releases": api_play_releases,
+    "/api/play/onthisday": api_play_onthisday,
 }
 MIME = {".webmanifest": "application/manifest+json", ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png"}
 

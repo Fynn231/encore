@@ -358,6 +358,79 @@ const Local = (() => {
       plays: st.streams, artists: st.artists, tracks: st.tracks, skip_rate: skip, top_artist: arts[0] ? arts[0].artist_name : null, obsession: wkG || null, peak_hour: hrs.indexOf(Math.max(...hrs)) };
   };
 
+  /* wraps: daily Singles, weekly EPs, monthly LPs, On this day */
+  function period(kind, d) {   // d: Date at local midnight
+    const f = new Date(d);
+    if (kind === "week") { f.setDate(f.getDate() - ((f.getDay() + 6) % 7)); const t = new Date(f); t.setDate(t.getDate() + 7); const p = new Date(f); p.setDate(p.getDate() - 7); return [f, t, p]; }
+    if (kind === "month") { f.setDate(1); return [f, new Date(f.getFullYear(), f.getMonth() + 1, 1), new Date(f.getFullYear(), f.getMonth() - 1, 1)]; }
+    const t = new Date(f); t.setDate(t.getDate() + 1); const p = new Date(f); p.setDate(p.getDate() - 1); return [f, t, p];
+  }
+  const periodLabel = (kind, f) => kind === "week" ? "Week of " + f.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+    : kind === "month" ? f.toLocaleDateString("en-US", { month: "long", year: "numeric" }) : f.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+  const parseDay = (s) => (s ? new Date(s + "T00:00:00") : (() => { const x = new Date(); x.setHours(0, 0, 0, 0); return x; })());
+  R["play/wrap"] = (q) => {
+    const kind = q.kind || "day", [F, T, PF] = period(kind, parseDay(q.date));
+    const f = F / 1000, t = T / 1000, pf = PF / 1000, rows = slice(f, t), pr = slice(pf, f);
+    const out = { kind, date: dstr(F), from: f, to: t, label: periodLabel(kind, F), prev: { ms: pr.reduce((s, p) => s + p.ms, 0), plays: pr.reduce((s, p) => s + p.st, 0) }, empty: !rows.length };
+    if (!rows.length) return out;
+    const top = topTracks(rows).sort(byPlays).map(clean), tart = topArtists(rows).sort(byPlays);
+    const firstTrack = new Map(), firstArtist = new Map();
+    for (const p of plays) { if (!p.st) continue; if (!firstTrack.has(p.k)) firstTrack.set(p.k, p.ts); if (!firstArtist.has(p.a)) firstArtist.set(p.a, p.ts); }
+    const isNew = (ts) => ts >= f && ts < t;
+    const fresh = top.filter((x) => x.plays > 0 && isNew(firstTrack.get(x.track_id || x.track_name + "|" + x.artist_name)));
+    const newArtists = tart.filter((a) => isNew(firstArtist.get(a.artist_name))).map((a) => a.artist_name);
+    const bSide = fresh[0] && fresh[0] !== top[0] ? fresh[0] : top[1] || null;
+    let best = [0, null], sStart = null, prevEnd = null;
+    const hours = Array(24).fill(0), days = new Map();
+    for (const p of rows) {
+      const start = p.ts - p.ms / 1000;
+      if (prevEnd == null || start - prevEnd > 1200) sStart = start;
+      prevEnd = p.ts;
+      if (prevEnd - sStart > best[0]) best = [prevEnd - sStart, sStart];
+      hours[p.h] += p.ms; days.set(p.d, (days.get(p.d) || 0) + p.ms);
+    }
+    trackArt(top.slice(0, 6)); if (bSide) trackArt([bSide]); artistArt(tart.slice(0, 5));
+    const fp = rows[0], lp = rows[rows.length - 1];
+    return Object.assign(out, {
+      ms: rows.reduce((s, p) => s + p.ms, 0), plays: rows.reduce((s, p) => s + p.st, 0), tracks: new Set(rows.map((p) => p.k)).size, artists: new Set(rows.map((p) => p.a)).size,
+      top_tracks: top.slice(0, 6), top_artists: tart.slice(0, 5), a_side: top[0], b_side: bSide, b_side_new: !!fresh[0] && bSide === fresh[0],
+      new_tracks: [...firstTrack.values()].filter(isNew).length, new_artists: newArtists.slice(0, 6), new_artist_count: newArtists.length,
+      peak_hour: hours.indexOf(Math.max(...hours)), hours, days: [...days].sort().map(([d, ms]) => ({ d, ms })),
+      session: { secs: Math.round(best[0]), start: best[1] ? Math.round(best[1]) : null },
+      first: { track_name: fp.t, artist_name: fp.a, ts: fp.ts }, last: { track_name: lp.t, artist_name: lp.a, ts: lp.ts },
+    });
+  };
+  R["play/releases"] = () => {
+    const n = now(), mk = (kind, keyFn, since, limit) => {
+      const g = group(slice(since, n + 1), keyFn, (p) => ({ k: keyFn(p), ms: 0, plays: 0 }), (x, p) => { x.ms += p.ms; x.plays += p.st; })
+        .sort((a, b) => (a.k < b.k ? 1 : -1)).slice(0, limit);
+      return g.map((x) => {
+        const [F, T] = period(kind, parseDay(x.k)), top = topTracks(slice(F / 1000, T / 1000)).sort(byPlays)[0];
+        return { date: x.k, label: periodLabel(kind, F), ms: x.ms, plays: x.plays, from: F / 1000, to: T / 1000,
+          top: top ? trackArt([{ track_id: top.track_id, track_name: top.track_name, artist_name: top.artist_name }])[0] : null };
+      });
+    };
+    const today = new Date(), md = dstr(today).slice(5);
+    const years = [...new Set(plays.filter((p) => p.d.slice(5) === md && p.y < today.getFullYear()).map((p) => p.y))].sort((a, b) => b - a);
+    return { today: dstr(today), days: mk("day", (p) => p.d, n - 40 * DAY_S, 21), weeks: mk("week", (p) => weekOf(p.d), n - 120 * DAY_S, 12),
+      months: mk("month", (p) => p.ym + "-01", 0, 36), on_this_day_years: years };
+  };
+  R["play/onthisday"] = (q) => {
+    const d = parseDay(q.date), out = [];
+    for (let y = d.getFullYear() - 1; y > d.getFullYear() - 16; y--) {
+      const F = new Date(y, d.getMonth(), d.getDate());
+      if (F.getMonth() !== d.getMonth()) continue;  // Feb 29
+      const f = F / 1000, rows = slice(f, f + DAY_S);
+      if (!rows.length) continue;
+      const tr = trackArt(topTracks(rows).sort(byPlays).slice(0, 3).map((x) => ({ track_id: x.track_id, track_name: x.track_name, artist_name: x.artist_name, plays: x.plays })));
+      const wk = topTracks(slice(f - 3 * DAY_S, f + 4 * DAY_S)).sort(byPlays)[0];
+      const still = tr[0] ? slice(now() - 30 * DAY_S, now() + 1).filter((p) => p.st && p.t === tr[0].track_name && p.a === tr[0].artist_name).length : 0;
+      out.push({ year: y, years_ago: d.getFullYear() - y, ms: rows.reduce((s, p) => s + p.ms, 0), plays: rows.reduce((s, p) => s + p.st, 0), tracks: tr,
+        week_obsession: wk ? { track_name: wk.track_name, artist_name: wk.artist_name, n: wk.plays } : null, still_playing: still });
+    }
+    return { date: dstr(d), years: out };
+  };
+
   /* ── import: unzip in the browser, parse Spotify's JSON ── */
   async function inflate(bytes) {
     const ds = new DecompressionStream("deflate-raw");
