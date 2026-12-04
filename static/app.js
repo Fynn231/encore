@@ -166,10 +166,13 @@ function areaChart(el, series, { metric = "ms", id = "g" } = {}) {
 const ramp = (f) => `color-mix(in oklab, var(--accent) ${Math.round(8 + Math.pow(f, 0.75) * 92)}%, var(--surface-2))`;
 
 /* ── renderers ── */
+// Wrapped comes out in early December, so before December the latest one is last year's
+const wrappedYear = () => { const d = new Date(); return d.getMonth() === 11 ? d.getFullYear() : d.getFullYear() - 1; };
+const wrappedRange = () => "wrapped:" + wrappedYear();
 function renderRanges(years) {
-  const fixed = [["24h", "24h"], ["7d", "7 days"], ["4w", "4 weeks"], ["6m", "6 months"], ["1y", "Year"], ["all", "Lifetime"]];
+  const fixed = [["24h", "24h"], ["7d", "7 days"], ["4w", "4 weeks"], ["6m", "6 months"], ["1y", "Year"], ["all", "Lifetime"], [wrappedRange(), "Wrapped " + wrappedYear()]];
   const el = $("#ranges");
-  el.innerHTML = fixed.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join("") +
+  el.innerHTML = fixed.map(([v, l]) => `<button data-v="${v}"${v.startsWith("wrapped:") ? ` class="wrapped-btn" title="Jan 1 to Nov 15, ${wrappedYear()}: roughly the stretch Spotify Wrapped covers (its exact cutoff varies)"` : ""}>${l}</button>`).join("") +
     (years.length ? `<span class="sep"></span>` + years.slice().reverse().map((y) => `<button data-v="year:${y.year}">${y.year}</button>`).join("") : "");
   $$("button", el).forEach((b) => b.classList.toggle("on", b.dataset.v === S.range));
 }
@@ -182,7 +185,7 @@ function delta(cur, prev, label = "vs previous period") {
 }
 
 function renderStats({ current: c, previous: p }) {
-  const showDelta = !S.range.startsWith("year:") && S.range !== "all";
+  const showDelta = !S.range.startsWith("year:") && !S.range.startsWith("wrapped:") && S.range !== "all";
   const d = (a, b) => (showDelta ? delta(a, b) : "");
   const perDay = mins(c.ms) / Math.max(1, c.span_days);
   $("#stats").innerHTML = `
@@ -246,7 +249,7 @@ function renderNow() {
 }
 
 function moveBadge(i, prev) {
-  if (S.range === "all" || S.range.startsWith("year:")) return "";
+  if (S.range === "all" || S.range.startsWith("year:") || S.range.startsWith("wrapped:")) return "";
   if (!prev) return `<span class="move new" title="New in your top this period">NEW</span>`;
   const d = prev - (i + 1);
   return d > 0 ? `<span class="move up">▲${d}</span>` : d < 0 ? `<span class="move down">▼${-d}</span>` : "";
