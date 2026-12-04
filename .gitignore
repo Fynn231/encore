@@ -1,0 +1,6 @@
+# private: your Spotify tokens, Client ID and listening database
+data/
+.claude/
+__pycache__/
+*.pyc
+.DS_Store

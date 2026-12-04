@@ -1,0 +1,705 @@
+"use strict";
+/* encore — dashboard front-end. No build step, no dependencies. */
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const nf = new Intl.NumberFormat();
+const fmt = (n) => nf.format(Math.round(n || 0));
+const mins = (ms) => (ms || 0) / 60000;
+const fmtMin = (ms) => fmt(mins(ms));
+const fmtDur = (ms) => { const s = Math.floor((ms || 0) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const fmtHours = (ms) => { const h = (ms || 0) / 3.6e6; return h >= 100 ? fmt(h) + " h" : h >= 1 ? h.toFixed(1) + " h" : fmtMin(ms) + " min"; };
+const dateFmt = (ts, o = { month: "short", day: "numeric", year: "numeric" }) => new Date(ts * 1000).toLocaleDateString(undefined, o);
+const DAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const hourLabel = (h) => (h % 12 || 12) + (h < 12 ? " AM" : " PM");
+
+function ago(ts) {
+  const s = Date.now() / 1000 - ts;
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  if (s < 86400 * 7) return Math.floor(s / 86400) + "d ago";
+  return dateFmt(ts, { month: "short", day: "numeric" });
+}
+
+let MODE = "server";  // "server" = encore running on your Mac; "local" = friends version, all in the browser
+async function detectMode() {
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    const j = await r.json();
+    if (r.ok && j && j.counts) return "server";
+  } catch {}
+  return "local";
+}
+async function api(path, opts) {
+  if (MODE === "local") return Local.handle(path, opts || {});
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+/* ── state ── */
+const S = {
+  range: localStorage.getItem("range") || "4w",
+  sort: { artists: "plays", tracks: "plays" },
+  expanded: { artists: false, tracks: false },
+  metric: "ms",
+  calYear: "rolling",
+  status: null,
+  now: null,
+  recentSeen: new Set(),
+  lastTs: null,
+  data: {},
+};
+const q = () => "range=" + encodeURIComponent(S.range);
+
+/* ── artwork & color ── */
+function hashHue(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; }
+function initials(s) { return String(s || "?").replace(/[^\p{L}\p{N} ]/gu, "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "♪"; }
+function placeholderBg(name) {
+  const h = hashHue(name);
+  return `linear-gradient(135deg, oklch(0.55 0.14 ${h}), oklch(0.32 0.1 ${(h + 50) % 360}))`;
+}
+function artStyle(url, name) { return url ? `background-image:url('${esc(url)}')` : `background:${placeholderBg(name)}`; }
+function art(url, name, cls = "") {
+  return `<div class="art ${cls}" style="${artStyle(url, name)}">${url ? "" : esc(initials(name))}</div>`;
+}
+
+const tintCache = new Map();
+function setTint(url) {
+  const apply = (rgb) => document.documentElement.style.setProperty("--tint", rgb);
+  if (!url) return apply("255, 122, 69");
+  if (tintCache.has(url)) return apply(tintCache.get(url));
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.onload = () => {
+    try {
+      const c = document.createElement("canvas"); c.width = c.height = 24;
+      const x = c.getContext("2d"); x.drawImage(img, 0, 0, 24, 24);
+      const d = x.getImageData(0, 0, 24, 24).data;
+      let best = null, bestScore = -1;
+      for (let i = 0; i < d.length; i += 4) {
+        const [r, g, b] = [d[i], d[i + 1], d[i + 2]];
+        const mx = Math.max(r, g, b), mn = Math.min(r, g, b), sat = mx ? (mx - mn) / mx : 0, lum = mx / 255;
+        const score = sat * 1.4 + lum * (lum < 0.92 ? 1 : 0.2);
+        if (score > bestScore) { bestScore = score; best = [r, g, b]; }
+      }
+      const rgb = best ? best.join(", ") : "255, 122, 69";
+      tintCache.set(url, rgb); apply(rgb);
+    } catch { apply("255, 122, 69"); }
+  };
+  img.onerror = () => apply("255, 122, 69");
+  img.src = url;
+}
+
+/* ── tooltip ── */
+const tip = $("#tip");
+function showTip(html, e) {
+  tip.innerHTML = html; tip.hidden = false;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = e.clientX + 14, y = e.clientY - h - 12;
+  if (x + w > innerWidth - 8) x = e.clientX - w - 14;
+  if (y < 8) y = e.clientY + 18;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+const hideTip = () => (tip.hidden = true);
+function toast(msg, ms = 3500) {
+  const t = $("#toast"); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms);
+}
+
+/* ── charts ── */
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
+}
+function bucketLabel(k, bucket, long) {
+  const d = new Date(k + "T00:00:00");
+  if (bucket === "month") return d.toLocaleDateString(undefined, long ? { month: "long", year: "numeric" } : { month: "short", year: "2-digit" });
+  if (bucket === "week") return (long ? "Week of " : "") + d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(long ? { year: "numeric" } : {}) });
+  return d.toLocaleDateString(undefined, long ? { weekday: "short", month: "short", day: "numeric", year: "numeric" } : { month: "short", day: "numeric" });
+}
+
+function areaChart(el, series, { metric = "ms", id = "g" } = {}) {
+  const pts = series.points, bucket = series.bucket;
+  const W = el.clientWidth || 600, H = el.clientHeight || 220;
+  const m = { l: 44, r: 10, t: 12, b: 26 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const val = (p) => (metric === "ms" ? mins(p.ms) : p.plays);
+  const max = niceMax(Math.max(1, ...pts.map(val)));
+  const x = (i) => m.l + (pts.length <= 1 ? iw / 2 : (i / (pts.length - 1)) * iw);
+  const y = (v) => m.t + ih - (v / max) * ih;
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(val(p)).toFixed(1)}`).join("");
+  const area = pts.length ? `${line}L${x(pts.length - 1)},${m.t + ih}L${x(0)},${m.t + ih}Z` : "";
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => f * max);
+  const nLabels = Math.min(pts.length, Math.max(2, Math.floor(iw / 90)));
+  const labelIdx = new Set(Array.from({ length: nLabels }, (_, i) => Math.round((i / Math.max(1, nLabels - 1)) * (pts.length - 1))));
+  const unit = metric === "ms" ? "min" : "streams";
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Listening over time">
+    <defs><linearGradient id="${id}" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="var(--accent)" stop-opacity=".35"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
+    <g class="grid">${ticks.map((t) => `<line x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}"/>`).join("")}</g>
+    <g class="axis">${ticks.map((t) => `<text x="${m.l - 8}" y="${y(t) + 4}" text-anchor="end">${t >= 1000 ? fmt(t / 1000) + "k" : fmt(t)}</text>`).join("")}
+      ${[...labelIdx].map((i) => `<text x="${x(i)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === pts.length - 1 ? "end" : "middle"}">${esc(bucketLabel(pts[i].k, bucket))}</text>`).join("")}</g>
+    <path d="${area}" fill="url(#${id})"/>
+    <path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <line class="xh" y1="${m.t}" y2="${m.t + ih}" stroke="var(--line-2)" stroke-width="1" visibility="hidden"/>
+    <circle class="xd" r="5" fill="var(--accent)" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>
+    <rect x="${m.l}" y="0" width="${iw}" height="${H}" fill="transparent" class="hit"/>
+  </svg>`;
+  const svg = $("svg", el), xh = $(".xh", svg), xd = $(".xd", svg);
+  $(".hit", svg).addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect();
+    const px = ((e.clientX - r.left) / r.width) * W;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round(((px - m.l) / iw) * (pts.length - 1))));
+    const p = pts[i];
+    xh.setAttribute("x1", x(i)); xh.setAttribute("x2", x(i)); xh.setAttribute("visibility", "visible");
+    xd.setAttribute("cx", x(i)); xd.setAttribute("cy", y(val(p))); xd.setAttribute("visibility", "visible");
+    showTip(`<b>${fmt(val(p))} ${unit}</b><span>${esc(bucketLabel(p.k, bucket, true))}</span><br><span>${metric === "ms" ? fmt(p.plays) + " streams" : fmtMin(p.ms) + " min"}</span>`, e);
+  });
+  $(".hit", svg).addEventListener("mouseleave", () => { hideTip(); xh.setAttribute("visibility", "hidden"); xd.setAttribute("visibility", "hidden"); });
+}
+
+const ramp = (f) => `color-mix(in oklab, var(--accent) ${Math.round(8 + Math.pow(f, 0.75) * 92)}%, var(--surface-2))`;
+
+/* ── renderers ── */
+function renderRanges(years) {
+  const fixed = [["24h", "24h"], ["7d", "7 days"], ["4w", "4 weeks"], ["6m", "6 months"], ["1y", "Year"], ["all", "Lifetime"]];
+  const el = $("#ranges");
+  el.innerHTML = fixed.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join("") +
+    (years.length ? `<span class="sep"></span>` + years.slice().reverse().map((y) => `<button data-v="year:${y.year}">${y.year}</button>`).join("") : "");
+  $$("button", el).forEach((b) => b.classList.toggle("on", b.dataset.v === S.range));
+}
+
+function delta(cur, prev, label = "vs previous period") {
+  if (!prev) return `<div class="delta">${S.range === "all" ? "all time" : "no earlier data"}</div>`;
+  const pct = ((cur - prev) / prev) * 100;
+  const cls = pct > 0.5 ? "up" : pct < -0.5 ? "down" : "";
+  return `<div class="delta ${cls}">${pct > 0 ? "▲" : pct < 0 ? "▼" : ""} ${Math.abs(pct).toFixed(0)}% <span style="color:var(--faint)">${label}</span></div>`;
+}
+
+function renderStats({ current: c, previous: p }) {
+  const showDelta = !S.range.startsWith("year:") && S.range !== "all";
+  const d = (a, b) => (showDelta ? delta(a, b) : "");
+  const perDay = mins(c.ms) / Math.max(1, c.span_days);
+  $("#stats").innerHTML = `
+    <div class="stat big">
+      <div><div class="label">Minutes listened</div><div class="value">${fmtMin(c.ms)}<span class="unit">min</span></div>${d(c.ms, p.ms)}</div>
+      <div class="side"><div class="label">That's</div><div class="value" style="font-size:22px">${fmt(c.ms / 3.6e6)} h</div><div class="delta">${(c.ms / 8.64e7).toFixed(1)} full days</div></div>
+    </div>
+    <div class="stat"><div class="label">Streams</div><div class="value">${fmt(c.streams)}</div>${d(c.streams, p.streams)}</div>
+    <div class="stat"><div class="label">Tracks</div><div class="value">${fmt(c.tracks)}</div>${d(c.tracks, p.tracks)}</div>
+    <div class="stat"><div class="label">Artists</div><div class="value">${fmt(c.artists)}</div>${d(c.artists, p.artists)}</div>
+    <div class="stat"><div class="label">Daily average</div><div class="value">${fmt(perDay)}<span class="unit">min</span></div><div class="delta">${fmt(Math.min(c.days, c.span_days))} of ${fmt(c.span_days)} days active</div></div>
+    <div class="stat"><div class="label">Current streak</div><div class="value">${fmt(c.current_streak)}<span class="unit">days</span></div><div class="delta">best here: ${fmt(c.longest_streak)} days</div></div>
+    <div class="stat"><div class="label">Skip rate</div><div class="value">${c.skip_base ? Math.round((c.skips / c.skip_base) * 100) + "<span class='unit'>%</span>" : "—"}</div><div class="delta">${c.skip_base ? "of " + fmt(c.skip_base) + " plays" : "needs your export"}</div></div>`;
+}
+
+let nowTimer = null;
+function renderNow() {
+  const n = S.now, el = $("#now");
+  const recent = (S.data.recent || [])[0];
+  const item = n && n.track_name ? n : recent ? { ...recent, last: true } : null;
+  document.body.classList.toggle("playing", !!(n && n.playing));
+  if (!item) {
+    el.innerHTML = `<div class="now-inner"><div class="now-meta"><div class="eyebrow">Nothing yet</div><div class="now-title">Connect Spotify or import your history</div></div></div>`;
+    setTint(null); return;
+  }
+  const img = item.image_lg || item.image;
+  const key = [item.track_id, item.track_name, img, !!item.last, n && n.playing].join("|");
+  if (el.dataset.key !== key) {
+    el.dataset.key = key;
+    setTint(img);
+    const eyebrow = item.last ? `Last played · ${ago(item.ts)}` : n.playing ? `<span class="eq"><i></i><i></i><i></i></span> Now playing` : "Paused";
+    el.innerHTML = `
+      <div class="now-bg" style="${img ? `background-image:url('${esc(img)}')` : `background:${placeholderBg(item.artist_name)}`}"></div>
+      <div class="now-inner">
+        <div class="now-art art" style="${artStyle(img, item.album_name || item.track_name)}">${img ? "" : `<span style="font-size:48px">${esc(initials(item.artist_name))}</span>`}</div>
+        <div class="now-meta">
+          <div class="eyebrow">${eyebrow}</div>
+          <div class="now-title" data-track="${esc(item.track_id || "")}" data-name="${esc(item.track_name)}" data-artist="${esc(item.artist_name)}">${esc(item.track_name)}</div>
+          <div class="now-artist" data-artist-open="${esc((item.artist_name || "").split(", ")[0])}">${esc(item.artist_name)}</div>
+          ${item.last ? "" : `<div class="progress"><div class="bar"><i id="pbar"></i></div><div class="times num"><span id="pcur">0:00</span><span>${fmtDur(n.duration_ms)}</span></div></div>`}
+          <div class="now-foot">
+            ${item.album_name ? `<span class="chip">${esc(item.album_name)}</span>` : ""}
+            ${!item.last && n.device ? `<span class="chip">on ${esc(n.device)}</span>` : ""}
+            ${!item.last && n.your_plays != null ? `<span class="chip">${fmt(n.your_plays)} plays by you</span>` : ""}
+          </div>
+        </div>
+      </div>`;
+  }
+  cancelAnimationFrame(nowTimer);
+  if (!item.last) {
+    const t0 = performance.now(), base = n.progress_ms;
+    const tick = () => {
+      const p = Math.min(n.duration_ms, base + (n.playing ? performance.now() - t0 : 0));
+      const bar = $("#pbar"); if (!bar) return;
+      bar.style.width = (p / n.duration_ms) * 100 + "%";
+      $("#pcur").textContent = fmtDur(p);
+      if (n.playing) nowTimer = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+}
+
+function moveBadge(i, prev) {
+  if (S.range === "all" || S.range.startsWith("year:")) return "";
+  if (!prev) return `<span class="move new" title="New in your top this period">NEW</span>`;
+  const d = prev - (i + 1);
+  return d > 0 ? `<span class="move up">▲${d}</span>` : d < 0 ? `<span class="move down">▼${-d}</span>` : "";
+}
+
+function renderTopArtists(items) {
+  const el = $("#topArtists");
+  if (!items.length) return (el.innerHTML = `<div class="empty">No listening in this range.</div>`);
+  const max = items[0][S.sort.artists];
+  const [a0, ...rest] = items;
+  const shown = S.expanded.artists ? rest : rest.slice(0, 9);
+  el.innerHTML = `
+    <div class="spot" data-artist-open="${esc(a0.artist_name)}">
+      <div class="spot-bg" style="${a0.image ? `background-image:url('${esc(a0.image)}')` : `background:${placeholderBg(a0.artist_name)}`}"></div>
+      <div class="rank-big">1</div>
+      <div><h3>${esc(a0.artist_name)}</h3><p>${fmt(a0.plays)} streams · ${fmtMin(a0.ms)} min · ${fmt(a0.tracks)} tracks${a0.genres && a0.genres.length ? " · " + esc(a0.genres.slice(0, 2).join(", ")) : ""}</p></div>
+    </div>
+    ${shown.map((a, j) => `
+      <div class="row" data-artist-open="${esc(a.artist_name)}">
+        <div class="rank">${j + 2}</div>${art(a.image, a.artist_name, "round")}
+        <div style="min-width:0"><div class="t1">${esc(a.artist_name)}${moveBadge(j + 1, a.prev_rank)}</div>
+          <div class="share"><i style="width:${(a[S.sort.artists] / max) * 100}%"></i></div></div>
+        <div class="metric"><div class="m1">${S.sort.artists === "ms" ? fmtMin(a.ms) + " min" : fmt(a.plays)}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" : fmtMin(a.ms) + " min"}</div></div>
+      </div>`).join("")}`;
+}
+
+function renderTopTracks(items) {
+  const el = $("#topTracks");
+  if (!items.length) return (el.innerHTML = `<div class="empty">No listening in this range.</div>`);
+  const shown = S.expanded.tracks ? items : items.slice(0, 10);
+  const max = items[0][S.sort.tracks];
+  el.innerHTML = shown.map((t, i) => `
+    <div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}">
+      <div class="rank">${i + 1}</div>${art(t.image, t.album_name || t.track_name)}
+      <div style="min-width:0"><div class="t1">${esc(t.track_name)}${moveBadge(i, t.prev_rank)}</div><div class="t2">${esc(t.artist_name)}</div>
+        <div class="share"><i style="width:${(t[S.sort.tracks] / max) * 100}%"></i></div></div>
+      <div class="metric"><div class="m1">${S.sort.tracks === "ms" ? fmtMin(t.ms) + " min" : fmt(t.plays)}</div><div class="m2">${S.sort.tracks === "ms" ? fmt(t.plays) + " streams" : fmtMin(t.ms) + " min"}</div></div>
+    </div>`).join("");
+}
+
+function renderAlbums(items) {
+  $("#topAlbums").innerHTML = items.length ? items.map((a, i) => `
+    <div class="album" data-artist-open="${esc(a.artist_name)}" title="${esc(a.album_name)}">
+      <div class="cover" style="${artStyle(a.image_lg || a.image, a.album_name)}">${a.image ? "" : esc(initials(a.album_name))}<span class="badge">#${i + 1}</span></div>
+      <div class="t1">${esc(a.album_name)}</div><div class="t2">${esc(a.artist_name)} · ${fmt(a.plays)} streams</div>
+    </div>`).join("") : `<div class="empty">No albums in this range.</div>`;
+}
+
+function renderClock(grid) {
+  const flat = grid.flat(), max = Math.max(1, ...flat);
+  let best = [0, 0];
+  grid.forEach((r, d) => r.forEach((v, h) => { if (v > grid[best[0]][best[1]]) best = [d, h]; }));
+  const total = flat.reduce((a, b) => a + b, 0);
+  $("#clockSub").textContent = total ? `You listen most on ${DAY[best[0]]}s around ${hourLabel(best[1])}` : "";
+  let html = `<div class="heat"><div></div>${Array.from({ length: 24 }, (_, h) => `<div class="hl">${h % 3 === 0 ? (h % 12 || 12) + (h < 12 ? "a" : "p") : ""}</div>`).join("")}`;
+  grid.forEach((row, d) => {
+    html += `<div class="lab">${DAY[d]}</div>` + row.map((v, h) =>
+      `<div class="cell" data-tip="<b>${fmtMin(v)} min</b><span>${DAY[d]} · ${hourLabel(h)}</span>" style="${v ? `background:${ramp(v / max)}` : ""}"></div>`).join("");
+  });
+  html += `</div><div class="legend-ramp">less ${[0, .25, .5, .75, 1].map((f) => `<i style="background:${ramp(f)}"></i>`).join("")} more</div>`;
+  $("#clock").innerHTML = html;
+}
+
+function renderSide(ins) {
+  const pl = ins.platforms, tot = pl.reduce((a, b) => a + b.ms, 0);
+  $("#platforms").innerHTML = pl.length ? pl.slice(0, 5).map((p) => `
+    <div class="hbar"><div class="hbar-top"><span>${esc(p.name)}</span><span>${Math.round((p.ms / tot) * 100)}% · ${fmtHours(p.ms)}</span></div>
+    <div class="track"><i style="width:${(p.ms / pl[0].ms) * 100}%"></i></div></div>`).join("")
+    : `<div class="empty">Device data comes from your Spotify export — import it to see this.</div>`;
+  const list = (rows) => rows.length ? rows.map((r) => `<div class="skiprow" data-artist-open="${esc(r.artist_name)}"><span>${esc(r.artist_name)}</span><span>${Math.round(r.rate * 100)}%</span></div>`).join("") : `<div class="empty" style="padding:4px 0">—</div>`;
+  $("#skips").innerHTML = ins.never_skip.length || ins.most_skipped.length
+    ? `<div class="skipgrid"><div><h4>Rarely skipped</h4>${list(ins.never_skip)}</div><div><h4>Often skipped</h4>${list(ins.most_skipped)}</div></div>`
+    : `<div class="empty">Skip data comes from your Spotify export.</div>`;
+}
+
+function renderCalendar(series) {
+  const pts = series.points, max = Math.max(1, ...pts.map((p) => p.ms));
+  const active = pts.filter((p) => p.ms > 0);
+  const best = active.reduce((a, b) => (b.ms > (a?.ms || 0) ? b : a), null);
+  $("#calSub").textContent = active.length ? `${fmt(active.length)} days with music · biggest day ${bucketLabel(best.k, "day", true)} (${fmtMin(best.ms)} min)` : "No listening in this period";
+  const first = new Date(pts[0].k + "T00:00:00");
+  const pad = (first.getDay() + 6) % 7;
+  const cells = Array(pad).fill(null).concat(pts);
+  let html = `<div class="cal-wrap"><div class="cal">`, lastMonth = -1;
+  for (let w = 0; w < cells.length; w += 7) {
+    const week = cells.slice(w, w + 7);
+    const firstReal = week.find(Boolean);
+    const mo = firstReal ? new Date(firstReal.k + "T00:00:00").getMonth() : lastMonth;
+    html += `<div class="mo">${mo !== lastMonth ? new Date(2000, mo, 1).toLocaleDateString(undefined, { month: "short" }) : ""}</div>`;
+    lastMonth = mo;
+    for (let i = 0; i < 7; i++) {
+      const p = week[i];
+      html += p ? `<div class="d" data-tip="<b>${fmtMin(p.ms)} min</b><span>${esc(bucketLabel(p.k, "day", true))} · ${fmt(p.plays)} streams</span>" style="${p.ms ? `background:${ramp(p.ms / max)}` : ""}"></div>` : `<div class="d out"></div>`;
+    }
+  }
+  $("#calendar").innerHTML = html + `</div></div><div class="legend-ramp">less ${[0, .25, .5, .75, 1].map((f) => `<i style="background:${ramp(f)}"></i>`).join("")} more</div>`;
+}
+
+function renderCalYears(years) {
+  const el = $("#calYears");
+  el.innerHTML = `<button data-v="rolling">Last 365 days</button>` + years.slice(-4).reverse().map((y) => `<button data-v="${y.year}">${y.year}</button>`).join("");
+  $$("button", el).forEach((b) => b.classList.toggle("on", b.dataset.v === String(S.calYear)));
+}
+
+function renderInsights(ins) {
+  const card = (icon, title, sub, rows) => `<div class="card ins"><h2><span class="icon">${icon}</span>${title}</h2><p class="sub">${sub}</p>${rows || `<div class="empty">Nothing here yet.</div>`}</div>`;
+  const artistRow = (a, right) => `<div class="row" data-artist-open="${esc(a.artist_name)}">${art(a.image, a.artist_name, "round sm")}<div style="min-width:0"><div class="t1">${esc(a.artist_name)}</div><div class="t2">${right[0]}</div></div><div class="metric"><div class="m1">${right[1]}</div></div></div>`;
+  const trackRow = (t, sub, val) => `<div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}">${art(t.image, t.track_name, "sm")}<div style="min-width:0"><div class="t1">${esc(t.track_name)}</div><div class="t2">${sub}</div></div><div class="metric"><div class="m1">${val}</div></div></div>`;
+  $("#insights").innerHTML =
+    card("✦", "Discoveries", "Artists you heard for the first time in this range",
+      ins.discoveries.slice(0, 5).map((a) => artistRow(a, [`first heard ${dateFmt(a.first_ts, { month: "short", day: "numeric", year: "numeric" })}`, fmt(a.plays)])).join("")) +
+    card("↻", "On repeat", "Most plays of one song in a single week",
+      ins.obsessions.slice(0, 5).map((t) => trackRow(t, `${esc(t.artist_name)} · wk of ${dateFmt(t.start_ts, { month: "short", day: "numeric" })}`, `${t.peak}×`)).join("")) +
+    card("◷", "Forgotten favorites", "Songs you loved but haven't played in 6+ months",
+      ins.forgotten.slice(0, 5).map((t) => trackRow(t, `${esc(t.artist_name)} · last ${dateFmt(t.last_ts, { month: "short", year: "numeric" })}`, fmt(t.plays))).join("")) +
+    card("♥", "Ride or die", "Artists you've come back to in the most months",
+      ins.loyal.slice(0, 5).map((a) => artistRow(a, [`since ${dateFmt(a.first_ts, { month: "short", year: "numeric" })}`, `${a.months} mo`])).join(""));
+}
+
+function renderRecent(items) {
+  const isFirst = S.recentSeen.size === 0;
+  $("#recent").innerHTML = items.slice(0, 30).map((t) => {
+    const key = t.ts + (t.track_id || t.track_name);
+    const fresh = !isFirst && !S.recentSeen.has(key);
+    S.recentSeen.add(key);
+    return `<div class="row ${fresh ? "new" : ""}" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}">
+      ${art(t.image, t.track_name, "sm")}
+      <div style="min-width:0"><div class="t1">${esc(t.track_name)}${t.skipped ? `<span class="tag">skipped</span>` : ""}</div><div class="t2">${esc(t.artist_name)}</div></div>
+      <div class="when" title="${new Date(t.ts * 1000).toLocaleString()}">${ago(t.ts)}</div></div>`;
+  }).join("") || `<div class="empty">No plays yet.</div>`;
+}
+
+function renderTimeline() {
+  const tl = S.data.timeline; if (!tl) return;
+  areaChart($("#timeline"), tl, { metric: S.metric, id: "tlg" });
+  const per = { day: "per day", week: "per week", month: "per month" }[tl.bucket];
+  const vals = tl.points.map((p) => (S.metric === "ms" ? mins(p.ms) : p.plays));
+  const peak = tl.points[vals.indexOf(Math.max(...vals))];
+  $("#timelineSub").textContent = peak && Math.max(...vals) > 0 ? `${S.metric === "ms" ? "Minutes" : "Streams"} ${per} · peak ${bucketLabel(peak.k, tl.bucket, true)}` : "";
+}
+
+/* ── data loading ── */
+async function loadCalendar() {
+  const cal = await api(`/api/calendar?year=${S.calYear}`);
+  renderCalendar(cal);
+}
+
+async function loadAll() {
+  const lim = (k) => (S.expanded[k] ? 50 : 10);
+  const [ov, tl, ta, tt, al, clock, ins, rec, yrs] = await Promise.all([
+    api(`/api/overview?${q()}`), api(`/api/timeline?${q()}`),
+    api(`/api/top?kind=artists&limit=${lim("artists")}&sort=${S.sort.artists}&${q()}`),
+    api(`/api/top?kind=tracks&limit=${lim("tracks")}&sort=${S.sort.tracks}&${q()}`),
+    api(`/api/top?kind=albums&limit=20&${q()}`), api(`/api/clock?${q()}`),
+    api(`/api/insights?${q()}`), api(`/api/recent?limit=30`), api(`/api/years`),
+  ]);
+  Object.assign(S.data, { timeline: tl, recent: rec.items, years: yrs.years });
+  renderRanges(yrs.years); renderStats(ov); renderTimeline();
+  renderTopArtists(ta.items); renderTopTracks(tt.items); renderAlbums(al.items);
+  renderClock(clock.grid); renderSide(ins); renderInsights(ins); renderRecent(rec.items);
+  renderCalYears(yrs.years); renderNow();
+  loadCalendar();
+}
+
+async function refreshList(kind) {
+  const r = await api(`/api/top?kind=${kind}&limit=${S.expanded[kind] ? 50 : 10}&sort=${S.sort[kind]}&${q()}`);
+  kind === "artists" ? renderTopArtists(r.items) : renderTopTracks(r.items);
+}
+
+async function pollNow() {
+  try { S.now = await api("/api/now"); renderNow(); } catch {}
+}
+
+async function pollStatus() {
+  try {
+    const st = await api("/api/status");
+    const first = !S.status;
+    S.status = st;
+    renderSync(st);
+    if (first) maybeSetup(st);
+    const lt = st.counts.last_ts;
+    if (S.lastTs !== null && lt !== S.lastTs) loadAll();  // new plays arrived
+    S.lastTs = lt;
+  } catch { $("#sync").className = "sync err"; $(".sync-label").textContent = "encore server offline"; }
+}
+
+function renderSync(st) {
+  const el = $("#sync"), lab = $(".sync-label", el);
+  const ls = st.last_sync;
+  if (st.local) { el.className = "sync live"; lab.textContent = st.demo ? "Demo data" : "On this device"; el.title = "Your listening history stays in this browser"; }
+  else if (st.demo) { el.className = "sync live"; lab.textContent = "Demo data"; }
+  else if (!st.connected) { el.className = "sync"; lab.textContent = "Not connected"; }
+  else if (ls && ls.error) { el.className = "sync err"; lab.textContent = "Sync issue"; el.title = ls.error; }
+  else { el.className = "sync live"; lab.textContent = ls ? `Live · synced ${ago(ls.at)}` : "Live · syncing…"; el.title = `Pulls new plays from Spotify every ${st.poll_seconds / 60} min`; }
+  const av = $("#avatarBtn"), u = st.user;
+  av.style.backgroundImage = u && u.image ? `url('${u.image}')` : "";
+  av.textContent = u && !u.image ? initials(u.name) : "";
+  const c = st.counts;
+  if (st.local) { $("#foot").innerHTML = c.plays ? `${fmt(c.plays)} plays stored only on this device${c.first_ts ? ` · since ${dateFmt(c.first_ts)}` : ""}` : ""; return; }
+  $("#foot").innerHTML = c.plays ? `${fmt(c.plays)} plays stored locally${c.first_ts ? ` · since ${dateFmt(c.first_ts)}` : ""} · ${fmt(c.export_plays || 0)} from your export, ${fmt(c.api_plays || 0)} from live sync` : "";
+}
+
+/* ── drawer ── */
+function openDrawer(html) {
+  $("#drawerBody").innerHTML = html;
+  document.body.classList.add("drawer-open");
+  $("#drawer").setAttribute("aria-hidden", "false");
+  $("#drawer").scrollTop = 0;
+}
+function closeDrawer() { document.body.classList.remove("drawer-open"); $("#drawer").setAttribute("aria-hidden", "true"); }
+
+async function openArtist(name) {
+  openDrawer(`<div class="d-hero"><div class="bg skeleton"></div></div><div class="d-body"><div class="skeleton" style="height:200px"></div></div>`);
+  const a = await api(`/api/artist?name=${encodeURIComponent(name)}&${q()}`);
+  const daysAgo = a.first ? Math.floor((Date.now() / 1000 - a.first.ts) / 86400) : 0;
+  openDrawer(`
+    <div class="d-hero"><div class="bg" style="${a.image ? `background-image:url('${esc(a.image)}')` : `background:${placeholderBg(a.name)}`}"></div>
+      <div><div class="eyebrow">Artist · #${fmt(a.rank)} all time</div><h1>${esc(a.name)}</h1>${a.genres && a.genres.length ? `<p>${esc(a.genres.slice(0, 4).join(" · "))}</p>` : ""}</div></div>
+    <div class="d-body">
+      <div class="kpis">
+        <div class="kpi"><div class="label">Lifetime streams</div><div class="value">${fmt(a.total.plays)}</div></div>
+        <div class="kpi"><div class="label">Lifetime listening</div><div class="value">${fmtHours(a.total.ms)}</div></div>
+        <div class="kpi"><div class="label">In this range</div><div class="value">${fmt(a.in_range.plays)}</div></div>
+      </div>
+      ${a.first ? `<div class="firstlisten">You first heard <b>${esc(a.name)}</b> on <b>${dateFmt(a.first.ts, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b> with “${esc(a.first.track_name)}” — ${fmt(daysAgo)} days ago. Last played ${ago(a.total.last_ts)}.</div>` : ""}
+      <div><h3>Your history with ${esc(a.name)}</h3><div class="d-chart" id="dchart"></div></div>
+      <div><h3>Your top tracks · ${fmt(a.total.tracks)} played</h3>
+        ${a.tracks.map((t, i) => `<div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}"><div class="rank">${i + 1}</div>${art(t.image, t.track_name)}<div style="min-width:0"><div class="t1">${esc(t.track_name)}</div><div class="t2">since ${dateFmt(t.first_ts, { month: "short", year: "numeric" })}</div></div><div class="metric"><div class="m1">${fmt(t.plays)}</div><div class="m2">${fmtMin(t.ms)} min</div></div></div>`).join("")}
+      </div>
+    </div>`);
+  areaChart($("#dchart"), a.history, { metric: "plays", id: "dg" });
+}
+
+async function openTrack(id, name, artist) {
+  openDrawer(`<div class="d-hero"><div class="bg skeleton"></div></div><div class="d-body"><div class="skeleton" style="height:200px"></div></div>`);
+  const t = await api(id ? `/api/track?id=${encodeURIComponent(id)}` : `/api/track?name=${encodeURIComponent(name)}&artist=${encodeURIComponent(artist)}`);
+  if (t.error) return openDrawer(`<div class="d-body" style="padding-top:60px"><div class="empty">Track not found in your history.</div></div>`);
+  const img = t.image_lg || t.image;
+  openDrawer(`
+    <div class="d-hero"><div class="bg" style="${img ? `background-image:url('${esc(img)}')` : `background:${placeholderBg(t.track_name)}`}"></div>
+      <div><div class="eyebrow">Track · #${fmt(t.rank)} all time</div><h1>${esc(t.track_name)}</h1><p><a href="#" data-artist-open="${esc(t.artist_name)}" style="color:inherit">${esc(t.artist_name)}</a>${t.album_name ? " · " + esc(t.album_name) : ""}</p></div></div>
+    <div class="d-body">
+      <div class="kpis">
+        <div class="kpi"><div class="label">Streams</div><div class="value">${fmt(t.plays)}</div></div>
+        <div class="kpi"><div class="label">Time listened</div><div class="value">${fmtHours(t.ms)}</div></div>
+        <div class="kpi"><div class="label">Skip rate</div><div class="value">${t.skip_rate == null ? "—" : Math.round(t.skip_rate * 100) + "%"}</div></div>
+      </div>
+      <div class="firstlisten">First played <b>${dateFmt(t.first_ts, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b>. Most recently ${ago(t.last_ts)}.</div>
+      <div><h3>Plays over time</h3><div class="d-chart" id="dchart"></div></div>
+      ${t.track_id && !t.track_id.startsWith("demo") ? `<a class="btn" href="https://open.spotify.com/track/${esc(t.track_id)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : ""}
+    </div>`);
+  areaChart($("#dchart"), t.history, { metric: "plays", id: "dg" });
+}
+
+/* ── search palette ── */
+let palSel = 0, palItems = [];
+function openPalette() { $("#palette").hidden = false; const i = $("#paletteInput"); i.value = ""; $("#paletteResults").innerHTML = `<div class="empty" style="padding:14px">Type to search everything you've ever played.</div>`; i.focus(); }
+function closePalette() { $("#palette").hidden = true; }
+let palT;
+$("#paletteInput").addEventListener("input", (e) => {
+  clearTimeout(palT);
+  palT = setTimeout(async () => {
+    const r = await api(`/api/search?q=${encodeURIComponent(e.target.value)}`);
+    palItems = [...r.artists.map((a) => ({ type: "artist", ...a })), ...r.tracks.map((t) => ({ type: "track", ...t }))];
+    palSel = 0; renderPalette(r);
+  }, 120);
+});
+function renderPalette(r) {
+  let i = 0;
+  const row = (it) => `<div class="row ${i === palSel ? "sel" : ""}" data-pi="${i++}">${art(it.image, it.type === "artist" ? it.artist_name : it.track_name, it.type === "artist" ? "round sm" : "sm")}<div style="min-width:0"><div class="t1">${esc(it.type === "artist" ? it.artist_name : it.track_name)}</div><div class="t2">${it.type === "artist" ? "Artist" : esc(it.artist_name)}</div></div><div class="metric"><div class="m2">${fmt(it.plays)} streams</div></div></div>`;
+  const arts = palItems.filter((x) => x.type === "artist"), trs = palItems.filter((x) => x.type === "track");
+  $("#paletteResults").innerHTML = (arts.length ? `<div class="pgroup">Artists</div>` + arts.map(row).join("") : "") + (trs.length ? `<div class="pgroup">Tracks</div>` + trs.map(row).join("") : "") || `<div class="empty" style="padding:14px">No matches.</div>`;
+}
+function choosePalette(i) {
+  const it = palItems[i]; if (!it) return;
+  closePalette();
+  it.type === "artist" ? openArtist(it.artist_name) : openTrack(it.track_id, it.track_name, it.artist_name);
+}
+$("#paletteInput").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault(); palSel = (palSel + (e.key === "ArrowDown" ? 1 : -1) + palItems.length) % Math.max(1, palItems.length);
+    $$("#paletteResults .row").forEach((r) => r.classList.toggle("sel", +r.dataset.pi === palSel));
+  } else if (e.key === "Enter") choosePalette(palSel);
+});
+
+/* ── setup & import ── */
+function showLocalSetup() {
+  const el = $("#setup");
+  el.innerHTML = `<div class="setup-box">
+    <div class="brand"><span class="disc"></span>encore</div>
+    <h1>Your whole Spotify history, finally worth looking at.</h1>
+    <p class="lede">Stats, a story about your year, and games made from everything you've ever played. It all runs in your browser, so <b>your listening history never leaves this device</b>.</p>
+    <div class="step"><div class="n">1</div><div>
+      <h3>Ask Spotify for your data</h3>
+      <p>On your <a href="https://www.spotify.com/account/privacy/" target="_blank" rel="noopener">Spotify privacy page</a>, tick <b>Extended streaming history</b> and confirm the email. Spotify emails you a download link, usually within a few weeks (up to 30 days).</p>
+    </div></div>
+    <div class="step"><div class="n">2</div><div>
+      <h3>Drop the zip in here</h3>
+      <p>Download <b>my_spotify_data.zip</b> from that email and add it. No need to unzip it.</p>
+      <button class="btn primary" id="setupImport">Choose file…</button>
+    </div></div>
+    <div class="step"><div class="n">✎</div><div>
+      <h3>Your name, for your record covers</h3>
+      <div class="field"><input id="lname" placeholder="e.g. Sam" maxlength="30" value="${esc(localStorage.getItem("encoreName") || "")}"><button class="btn" id="saveName">Save</button></div>
+    </div></div>
+    <div class="step"><div class="n">♪</div><div>
+      <h3>Still waiting on Spotify?</h3>
+      <p>Look around with made-up demo listening. Your real export replaces it when you add it.</p>
+      <button class="btn" id="tryDemo">Try the demo</button>
+    </div></div>
+    <p class="lede" style="font-size:13px;margin-top:22px">Tip: on iPhone, tap Share → <b>Add to Home Screen</b> to open encore like an app.</p>
+  </div>`;
+  el.hidden = false;
+  $("#setupImport").onclick = () => $("#fileInput").click();
+  $("#saveName").onclick = () => { localStorage.setItem("encoreName", $("#lname").value.trim()); toast("Saved"); pollStatus(); };
+  $("#tryDemo").onclick = async () => { $("#tryDemo").textContent = "Generating…"; await api("/api/local/demo", { method: "POST" }); el.hidden = true; await pollStatus(); loadAll(); };
+}
+
+function maybeSetup(st) {
+  const p = new URLSearchParams(location.search);
+  if (p.get("connected")) toast("Connected to Spotify — pulling your recent plays now.");
+  if (p.get("auth_error")) toast("Spotify login didn't complete: " + p.get("auth_error"), 6000);
+  if (p.toString()) history.replaceState(null, "", location.pathname);
+  if (st.local) { if (!st.counts.plays) showLocalSetup(); return; }
+  if (st.demo) return;
+  if (!st.connected && !(st.counts.plays > 0 && localStorage.getItem("setupSkipped"))) showSetup(st);
+}
+
+function showSetup(st) {
+  const el = $("#setup");
+  const done1 = st.configured, done2 = st.connected, done3 = (st.counts.export_plays || 0) > 0;
+  el.innerHTML = `<div class="setup-box">
+    <div class="brand"><span class="disc"></span>encore</div>
+    <h1>Your listening, all of it, live.</h1>
+    <p class="lede">encore runs on your Mac, keeps every play in a local database, and pulls new plays from Spotify every couple of minutes. Three steps:</p>
+    <div class="step ${done1 ? "done" : ""}"><div class="n">${done1 ? "✓" : 1}</div><div>
+      <h3>Create a Spotify developer app</h3>
+      <p>Open the <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify developer dashboard</a> → <b>Create app</b>. Any name works. Tick <b>Web API</b>, and add this exact Redirect URI:</p>
+      <div class="copy"><span>${esc(st.redirect_uri)}</span><button class="btn" data-copy="${esc(st.redirect_uri)}">Copy</button></div>
+    </div></div>
+    <div class="step ${done1 ? "done" : ""}"><div class="n">${done1 ? "✓" : 2}</div><div>
+      <h3>Paste the app's Client ID</h3>
+      <p>It's on the app's settings page. No client secret needed — encore uses PKCE.</p>
+      <div class="field"><input id="cid" placeholder="e.g. 1a2b3c4d5e6f…" spellcheck="false"><button class="btn ${done1 ? "" : "primary"}" id="saveCid">${done1 ? "Update" : "Save"}</button></div>
+      <div class="err" id="cidErr"></div>
+    </div></div>
+    <div class="step ${done2 ? "done" : ""}"><div class="n">${done2 ? "✓" : 3}</div><div>
+      <h3>Connect your Spotify account</h3>
+      <p>Read-only access to recently played, top items and what's playing now.</p>
+      <a class="btn ${done1 && !done2 ? "primary" : ""}" href="/login" ${done1 ? "" : `style="pointer-events:none;opacity:.45"`}>${done2 ? "Reconnect" : "Connect Spotify"}</a>
+    </div></div>
+    <div class="step ${done3 ? "done" : ""}"><div class="n">${done3 ? "✓" : "+"}</div><div>
+      <h3>Optional: bring your whole history</h3>
+      <p>Spotify only exposes your last 50 plays live. For everything since day one, request <b>Extended streaming history</b> on your <a href="https://www.spotify.com/account/privacy/" target="_blank" rel="noopener">privacy page</a> (it arrives by email in a few weeks), then drop the .zip here.</p>
+      <button class="btn" id="setupImport">Import export…</button>
+    </div></div>
+    <button class="skip" id="skipSetup">${st.counts.plays ? "Go to dashboard" : "Skip for now"}</button>
+  </div>`;
+  el.hidden = false;
+  $("#saveCid").onclick = async () => {
+    try { await api("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: $("#cid").value }) }); showSetup(await api("/api/status")); }
+    catch (e) { $("#cidErr").textContent = e.message; }
+  };
+  $("#setupImport").onclick = () => $("#fileInput").click();
+  $("#skipSetup").onclick = () => { localStorage.setItem("setupSkipped", "1"); el.hidden = true; };
+}
+
+async function importFiles(files) {
+  files = [...files].filter((f) => /\.(zip|json)$/i.test(f.name));
+  if (!files.length) return toast("Drop a .zip or Streaming_History .json file");
+  let tot = { added: 0, merged: 0, dup: 0, files: 0 };
+  for (const [i, f] of files.entries()) {
+    toast(`Importing ${f.name} (${i + 1}/${files.length})…`, 60000);
+    try {
+      const r = await api(`/api/import?name=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
+      for (const k in tot) tot[k] += r[k] || 0;
+    } catch (e) { toast(`${f.name}: ${e.message}`, 6000); return; }
+  }
+  toast(tot.files ? `Imported ${fmt(tot.added)} new plays from ${tot.files} file(s)` + (tot.merged ? `, upgraded ${fmt(tot.merged)} live plays` : "") + (tot.dup ? `, skipped ${fmt(tot.dup)} duplicates` : "") : "No Spotify streaming history found in that file", 7000);
+  $("#setup").hidden = true;
+  loadAll(); pollStatus();
+}
+
+/* ── events ── */
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  const rb = t.closest("#ranges button");
+  if (rb) { S.range = rb.dataset.v; localStorage.setItem("range", S.range); loadAll(); return; }
+  const tm = t.closest("#timelineMetric button");
+  if (tm) { S.metric = tm.dataset.v; $$("#timelineMetric button").forEach((b) => b.classList.toggle("on", b === tm)); renderTimeline(); return; }
+  const sb = t.closest("[data-sort] button");
+  if (sb) { const k = sb.parentElement.dataset.sort; S.sort[k] = sb.dataset.v; $$("button", sb.parentElement).forEach((b) => b.classList.toggle("on", b === sb)); refreshList(k); return; }
+  const mb = t.closest("[data-more]");
+  if (mb) { const k = mb.dataset.more; S.expanded[k] = !S.expanded[k]; mb.textContent = S.expanded[k] ? "Show top 10" : "Show top 50"; refreshList(k); return; }
+  const cy = t.closest("#calYears button");
+  if (cy) { S.calYear = cy.dataset.v; $$("#calYears button").forEach((b) => b.classList.toggle("on", b === cy)); loadCalendar(); return; }
+  const ao = t.closest("[data-artist-open]");
+  if (ao) { e.preventDefault(); return openArtist(ao.dataset.artistOpen); }
+  const tr = t.closest("[data-track]");
+  if (tr) return openTrack(tr.dataset.track, tr.dataset.name, tr.dataset.artist);
+  const pi = t.closest("[data-pi]");
+  if (pi) return choosePalette(+pi.dataset.pi);
+  const cp = t.closest("[data-copy]");
+  if (cp) { navigator.clipboard.writeText(cp.dataset.copy); cp.textContent = "Copied"; setTimeout(() => (cp.textContent = "Copy"), 1500); return; }
+  if (t.closest("#avatarBtn")) { $("#menu").hidden = !$("#menu").hidden; return; }
+  const act = t.closest("#menu button");
+  if (act) {
+    $("#menu").hidden = true;
+    const a = act.dataset.act;
+    if (a === "demo") api("/api/local/demo", { method: "POST" }).then(() => { pollStatus(); loadAll(); });
+    if (a === "name") { const n = prompt("Name for your record covers:", localStorage.getItem("encoreName") || ""); if (n != null) { localStorage.setItem("encoreName", n.trim()); pollStatus(); } }
+    if (a === "wipe" && confirm("Delete all your listening data from this device? You can import your export again any time.")) api("/api/local/wipe", { method: "POST" }).then(() => location.reload());
+    if (a === "sync") api("/api/sync", { method: "POST" }).then(() => { toast("Syncing with Spotify…"); setTimeout(pollStatus, 3000); });
+    if (a === "import") $("#fileInput").click();
+    if (a === "setup") api("/api/status").then(showSetup);
+    if (a === "logout" && confirm("Disconnect Spotify? Your stored history stays on this Mac.")) api("/api/logout", { method: "POST" }).then(() => location.reload());
+    return;
+  }
+  if (!t.closest("#menu")) $("#menu").hidden = true;
+  if (t.closest("#palette") && !t.closest(".palette-box")) closePalette();
+});
+$("#searchBtn").onclick = openPalette;
+$("#drawerClose").onclick = closeDrawer;
+$("#scrim").onclick = closeDrawer;
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#palette").hidden ? openPalette() : closePalette(); }
+  if (e.key === "Escape") { closePalette(); closeDrawer(); }
+  if (e.key === "/" && !/input|textarea/i.test(document.activeElement.tagName)) { e.preventDefault(); openPalette(); }
+});
+document.addEventListener("mouseover", (e) => { const c = e.target.closest("[data-tip]"); if (c) showTip(c.dataset.tip, e); });
+document.addEventListener("mousemove", (e) => { const c = e.target.closest("[data-tip]"); if (c) showTip(c.dataset.tip, e); });
+document.addEventListener("mouseout", (e) => { if (e.target.closest("[data-tip]")) hideTip(); });
+$("#fileInput").onchange = (e) => { importFiles(e.target.files); e.target.value = ""; };
+let dragN = 0;
+addEventListener("dragenter", (e) => { if (e.dataTransfer.types.includes("Files")) { dragN++; $("#dropzone").hidden = false; } });
+addEventListener("dragleave", () => { if (--dragN <= 0) { dragN = 0; $("#dropzone").hidden = true; } });
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => { e.preventDefault(); dragN = 0; $("#dropzone").hidden = true; importFiles(e.dataTransfer.files); });
+let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(renderTimeline, 120); });
+
+/* ── boot ── */
+addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT = setTimeout(() => loadAll(), 300); });
+(async function boot() {
+  MODE = await detectMode();
+  if (MODE === "local") {
+    document.body.classList.add("local");
+    $("#menu").innerHTML = `<button data-act="import">Import Spotify export…</button><button data-act="name">Name on your covers…</button>
+      <button data-act="demo">Load demo data</button><button data-act="wipe" class="danger">Delete my data from this device</button>`;
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+  await pollStatus();
+  await Promise.all([loadAll(), pollNow()]);
+  setInterval(pollNow, 5000);
+  setInterval(pollStatus, 20000);
+  setInterval(() => api("/api/recent?limit=30").then((r) => { S.data.recent = r.items; renderRecent(r.items); }), 60000);
+})();

@@ -1,0 +1,1182 @@
+#!/usr/bin/env python3
+"""
+encore — a personal, always-on Spotify listening dashboard.
+
+Zero dependencies: Python 3.9+ standard library only.
+
+  python3 server.py                 # run the dashboard + live Spotify sync
+  python3 server.py --demo          # run with generated demo data (no Spotify)
+  python3 server.py import <path>   # import a Spotify export (.zip or .json files / folder)
+
+Open http://127.0.0.1:8888
+"""
+import base64
+import hashlib
+import io
+import json
+import os
+import random
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from datetime import date, datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("ENCORE_PORT", "8888"))
+ROOT = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(ROOT, "data")
+STATIC = os.path.join(ROOT, "static")
+REDIRECT_URI = "http://%s:%d/callback" % (HOST, PORT)
+SCOPES = "user-read-recently-played user-top-read user-read-currently-playing user-read-playback-state"
+POLL_SECONDS = 120          # how often recent plays are pulled from Spotify
+STREAM_MS = 30000           # a play counts as a "stream" at 30s, like Spotify/stats.fm
+DEMO = "--demo" in sys.argv
+
+os.makedirs(DATA, exist_ok=True)
+DB_PATH = os.path.join(DATA, "demo.db" if DEMO else "encore.db")
+CONFIG_PATH = os.path.join(DATA, "config.json")
+TOKEN_PATH = os.path.join(DATA, "tokens.json")
+
+
+# ───────────────────────────── storage ─────────────────────────────
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS plays(
+  id INTEGER PRIMARY KEY,
+  ts INTEGER NOT NULL,              -- unix seconds, when the play ended
+  track_id TEXT,
+  track_name TEXT NOT NULL,
+  artist_name TEXT NOT NULL,
+  album_name TEXT,
+  ms_played INTEGER NOT NULL,
+  skipped INTEGER, shuffle INTEGER, reason_start TEXT, reason_end TEXT,
+  platform TEXT, country TEXT, offline INTEGER,
+  source TEXT NOT NULL              -- 'export' | 'api' | 'demo'
+);
+CREATE INDEX IF NOT EXISTS plays_ts ON plays(ts);
+CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id, ts);
+CREATE INDEX IF NOT EXISTS plays_artist ON plays(artist_name, ts);
+CREATE TABLE IF NOT EXISTS tracks(
+  id TEXT PRIMARY KEY, name TEXT, artist_id TEXT, artist_name TEXT, artists TEXT,
+  album_id TEXT, album_name TEXT, image TEXT, image_lg TEXT, duration_ms INTEGER, fetched INTEGER
+);
+CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist_name);
+CREATE TABLE IF NOT EXISTS artists(
+  id TEXT PRIMARY KEY, name TEXT, image TEXT, genres TEXT, fetched INTEGER
+);
+CREATE INDEX IF NOT EXISTS artists_name ON artists(name);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+"""
+
+_local = threading.local()
+write_lock = threading.Lock()
+
+
+def db():
+    c = getattr(_local, "conn", None)
+    if c is None:
+        c = sqlite3.connect(DB_PATH, timeout=30)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA journal_mode=WAL")
+        _local.conn = c
+    return c
+
+
+def init_db():
+    db().executescript(SCHEMA)
+    db().commit()
+
+
+def meta_get(key, default=None):
+    r = db().execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return json.loads(r[0]) if r else default
+
+
+def meta_set(key, value):
+    with write_lock:
+        db().execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, json.dumps(value)))
+        db().commit()
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def write_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+# ───────────────────────────── spotify client ─────────────────────────────
+
+class SpotifyError(Exception):
+    def __init__(self, status, msg):
+        super().__init__("%s %s" % (status, msg))
+        self.status = status
+
+
+class Spotify:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pkce = {}  # state -> verifier
+        self.batch_ok = True
+
+    @property
+    def client_id(self):
+        return (read_json(CONFIG_PATH, {}) or {}).get("client_id")
+
+    @property
+    def tokens(self):
+        return read_json(TOKEN_PATH)
+
+    def connected(self):
+        t = self.tokens
+        return bool(t and t.get("refresh_token"))
+
+    def auth_url(self):
+        verifier = secrets.token_urlsafe(64)[:96]
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        state = secrets.token_urlsafe(16)
+        self.pkce[state] = verifier
+        q = urllib.parse.urlencode({
+            "client_id": self.client_id, "response_type": "code", "redirect_uri": REDIRECT_URI,
+            "code_challenge_method": "S256", "code_challenge": challenge, "state": state, "scope": SCOPES,
+        })
+        return "https://accounts.spotify.com/authorize?" + q
+
+    def _token_request(self, form):
+        req = urllib.request.Request(
+            "https://accounts.spotify.com/api/token",
+            data=urllib.parse.urlencode(form).encode(),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            raise SpotifyError(e.code, e.read().decode(errors="replace"))
+
+    def exchange(self, code, state):
+        verifier = self.pkce.pop(state, None)
+        if not verifier:
+            raise SpotifyError(400, "Unknown login state — start the login again.")
+        tok = self._token_request({
+            "grant_type": "authorization_code", "code": code, "redirect_uri": REDIRECT_URI,
+            "client_id": self.client_id, "code_verifier": verifier,
+        })
+        tok["expires_at"] = time.time() + tok.get("expires_in", 3600) - 60
+        write_json(TOKEN_PATH, tok)
+
+    def access_token(self):
+        with self.lock:
+            t = self.tokens
+            if not t:
+                raise SpotifyError(401, "not connected")
+            if time.time() < t.get("expires_at", 0):
+                return t["access_token"]
+            new = self._token_request({
+                "grant_type": "refresh_token", "refresh_token": t["refresh_token"], "client_id": self.client_id,
+            })
+            t["access_token"] = new["access_token"]
+            t["refresh_token"] = new.get("refresh_token", t["refresh_token"])
+            t["expires_at"] = time.time() + new.get("expires_in", 3600) - 60
+            write_json(TOKEN_PATH, t)
+            return t["access_token"]
+
+    def get(self, path, params=None, retry=True):
+        url = "https://api.spotify.com/v1" + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + self.access_token()})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                body = r.read()
+                return json.loads(body) if body else None
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and retry:
+                time.sleep(min(int(e.headers.get("Retry-After", "5")), 30))
+                return self.get(path, params, retry=False)
+            if e.code == 401 and retry:
+                t = self.tokens or {}
+                t["expires_at"] = 0
+                write_json(TOKEN_PATH, t)
+                return self.get(path, params, retry=False)
+            raise SpotifyError(e.code, e.read().decode(errors="replace")[:300])
+
+
+sp = Spotify()
+
+
+def pick_images(images):
+    if not images:
+        return None, None
+    images = sorted(images, key=lambda i: -(i.get("width") or 0))
+    lg = images[0]["url"]
+    sm = next((i["url"] for i in images if (i.get("width") or 0) <= 320), lg)
+    return sm, lg
+
+
+def upsert_track(t):
+    if not t or not t.get("id"):
+        return
+    artists = t.get("artists") or [{}]
+    sm, lg = pick_images((t.get("album") or {}).get("images"))
+    db().execute(
+        """INSERT INTO tracks VALUES(?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET name=excluded.name, artist_id=excluded.artist_id,
+           artist_name=excluded.artist_name, artists=excluded.artists, album_id=excluded.album_id,
+           album_name=excluded.album_name, image=COALESCE(excluded.image, image),
+           image_lg=COALESCE(excluded.image_lg, image_lg), duration_ms=excluded.duration_ms, fetched=excluded.fetched""",
+        (t["id"], t.get("name"), artists[0].get("id"), artists[0].get("name"),
+         json.dumps([a.get("name") for a in artists]), (t.get("album") or {}).get("id"),
+         (t.get("album") or {}).get("name"), sm, lg, t.get("duration_ms"), int(time.time())),
+    )
+
+
+def upsert_artist(a):
+    if not a or not a.get("id"):
+        return
+    sm, _ = pick_images(a.get("images"))
+    db().execute(
+        """INSERT INTO artists VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+           name=excluded.name, image=COALESCE(excluded.image, image), genres=excluded.genres, fetched=excluded.fetched""",
+        (a["id"], a.get("name"), sm, json.dumps(a.get("genres") or []), int(time.time())),
+    )
+
+
+# ───────────────────────────── ingest ─────────────────────────────
+
+def iso_to_ts(s):
+    s = s.replace("Z", "+00:00")
+    return int(datetime.fromisoformat(s[:19] + s[-6:] if "." in s else s).timestamp())
+
+
+def _match(c, p, lo, hi, source_clause):
+    if p.get("track_id"):
+        return c.execute(f"SELECT id, source FROM plays WHERE track_id=? AND ts BETWEEN ? AND ? {source_clause} LIMIT 1",
+                         (p["track_id"], p["ts"] - lo, p["ts"] + hi)).fetchone()
+    return c.execute(f"SELECT id, source FROM plays WHERE track_name=? AND artist_name=? AND ts BETWEEN ? AND ? {source_clause} LIMIT 1",
+                     (p["track_name"], p["artist_name"], p["ts"] - lo, p["ts"] + hi)).fetchone()
+
+
+def insert_play(c, p):
+    """Insert a play with de-duplication. Returns 'added' | 'merged' | 'dup'.
+    - live API rows: a dup if the same track already sits within 3 minutes (from any source)
+    - export rows: a dup only if a near-identical export row exists (re-importing the same file);
+      if a live API row of the same track is within 3 minutes, the export row replaces it, since
+      exports carry the real ms_played, skip, shuffle and device info."""
+    if p["source"] == "api":
+        if _match(c, p, 180, 180, ""):
+            return "dup"
+    else:
+        if _match(c, p, 2, 2, "AND source!='api'"):
+            return "dup"
+        row = _match(c, p, 180, 180, "AND source='api'")
+        if row:
+            c.execute(
+                """UPDATE plays SET ts=?, ms_played=?, skipped=?, shuffle=?, reason_start=?, reason_end=?,
+                   platform=?, country=?, offline=?, source='export' WHERE id=?""",
+                (p["ts"], p["ms_played"], p.get("skipped"), p.get("shuffle"), p.get("reason_start"),
+                 p.get("reason_end"), p.get("platform"), p.get("country"), p.get("offline"), row["id"]))
+            return "merged"
+    c.execute(
+        """INSERT INTO plays(ts,track_id,track_name,artist_name,album_name,ms_played,skipped,shuffle,
+           reason_start,reason_end,platform,country,offline,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (p["ts"], p.get("track_id"), p["track_name"], p["artist_name"], p.get("album_name"), p["ms_played"],
+         p.get("skipped"), p.get("shuffle"), p.get("reason_start"), p.get("reason_end"), p.get("platform"),
+         p.get("country"), p.get("offline"), p["source"]))
+    return "added"
+
+
+def parse_export_records(records):
+    """Accepts Extended Streaming History rows or the older basic StreamingHistory rows.
+    IP addresses and incognito flags are intentionally never stored."""
+    out = []
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        if "ts" in r:  # extended history
+            name = r.get("master_metadata_track_name")
+            if not name:
+                continue  # podcasts / audiobooks / unknown
+            uri = r.get("spotify_track_uri") or ""
+            sk = r.get("skipped")
+            out.append({
+                "ts": iso_to_ts(r["ts"]), "track_id": uri.split(":")[-1] if uri.startswith("spotify:track:") else None,
+                "track_name": name, "artist_name": r.get("master_metadata_album_artist_name") or "Unknown",
+                "album_name": r.get("master_metadata_album_album_name"), "ms_played": int(r.get("ms_played") or 0),
+                "skipped": None if sk is None else int(bool(sk)), "shuffle": None if r.get("shuffle") is None else int(bool(r["shuffle"])),
+                "reason_start": r.get("reason_start"), "reason_end": r.get("reason_end"),
+                "platform": r.get("platform"), "country": r.get("conn_country"),
+                "offline": None if r.get("offline") is None else int(bool(r["offline"])), "source": "export",
+            })
+        elif "endTime" in r and "trackName" in r:  # basic account-data history
+            if r.get("artistName") in (None, "Unknown Artist") and r.get("trackName") in (None, "Unknown Track"):
+                continue
+            ts = int(datetime.strptime(r["endTime"], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp())
+            out.append({"ts": ts, "track_id": None, "track_name": r["trackName"], "artist_name": r.get("artistName") or "Unknown",
+                        "album_name": None, "ms_played": int(r.get("msPlayed") or 0), "source": "export"})
+    return out
+
+
+def import_bytes(name, blob):
+    """Import a .zip export or a single .json file. Returns counts."""
+    files = []
+    if blob[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            for n in z.namelist():
+                base = os.path.basename(n)
+                if base.endswith(".json") and ("Streaming_History" in base or "StreamingHistory" in base) and "Video" not in base:
+                    files.append((n, z.read(n)))
+    else:
+        files.append((name, blob))
+    totals = {"added": 0, "merged": 0, "dup": 0, "files": 0}
+    for fname, data in files:
+        try:
+            records = json.loads(data.decode("utf-8-sig"))
+        except Exception:
+            continue
+        if not isinstance(records, list):
+            continue
+        plays = parse_export_records(records)
+        totals["files"] += 1
+        with write_lock:
+            c = db()
+            for p in plays:
+                totals[insert_play(c, p)] += 1
+            c.commit()
+    meta_set("last_import", {"at": int(time.time()), **totals})
+    return totals
+
+
+def sync_recent():
+    """Pull the last 50 plays from Spotify and store new ones."""
+    data = sp.get("/me/player/recently-played", {"limit": 50})
+    added = 0
+    with write_lock:
+        c = db()
+        for item in (data or {}).get("items", []):
+            t = item.get("track") or {}
+            if not t.get("id"):
+                continue
+            upsert_track(t)
+            res = insert_play(c, {
+                "ts": iso_to_ts(item["played_at"]), "track_id": t["id"], "track_name": t.get("name") or "?",
+                "artist_name": (t.get("artists") or [{}])[0].get("name") or "Unknown",
+                "album_name": (t.get("album") or {}).get("name"), "ms_played": t.get("duration_ms") or 0,
+                "source": "api",
+            })
+            added += res == "added"
+        c.commit()
+    meta_set("last_sync", {"at": int(time.time()), "added": added, "error": None})
+    return added
+
+
+# Background enrichment: fills in album art & artist photos for things shown on screen.
+enrich_q = {"tracks": set(), "artists": set()}
+enrich_lock = threading.Lock()
+
+
+def queue_enrich(track_ids=(), artist_names=()):
+    if DEMO or not sp.connected():
+        return
+    with enrich_lock:
+        enrich_q["tracks"].update(t for t in track_ids if t)
+        enrich_q["artists"].update(a for a in artist_names if a)
+
+
+def run_enrichment():
+    with enrich_lock:
+        tids = list(enrich_q["tracks"])[:50]
+        names = list(enrich_q["artists"])[:20]
+        enrich_q["tracks"].difference_update(tids)
+        enrich_q["artists"].difference_update(names)
+    c = db()
+    tids = [t for t in tids if not c.execute("SELECT 1 FROM tracks WHERE id=? AND image IS NOT NULL", (t,)).fetchone()]
+    if tids:
+        fetched = []
+        if sp.batch_ok:
+            try:
+                fetched = (sp.get("/tracks", {"ids": ",".join(tids)}) or {}).get("tracks") or []
+            except SpotifyError as e:
+                if e.status in (403, 404):
+                    sp.batch_ok = False  # batch endpoints unavailable to this app; fall back to singles
+                else:
+                    raise
+        if not sp.batch_ok:
+            for t in tids:
+                try:
+                    fetched.append(sp.get("/tracks/" + t))
+                except SpotifyError:
+                    pass
+                time.sleep(0.15)
+        with write_lock:
+            for t in fetched:
+                upsert_track(t)
+            c.commit()
+    for name in names:
+        if c.execute("SELECT 1 FROM artists WHERE name=? AND image IS NOT NULL", (name,)).fetchone():
+            continue
+        row = c.execute("SELECT artist_id FROM tracks WHERE artist_name=? AND artist_id IS NOT NULL LIMIT 1", (name,)).fetchone()
+        if not row:
+            # learn the artist id from one of their tracks first; retry next round
+            tr = c.execute("SELECT track_id FROM plays WHERE artist_name=? AND track_id IS NOT NULL LIMIT 1", (name,)).fetchone()
+            if tr:
+                queue_enrich([tr[0]], [name])
+            continue
+        try:
+            a = sp.get("/artists/" + row[0])
+            with write_lock:
+                upsert_artist(a)
+                c.commit()
+        except SpotifyError:
+            pass
+        time.sleep(0.15)
+
+
+def worker():
+    last_poll = 0
+    while True:
+        try:
+            if not DEMO and sp.connected() and sp.client_id:
+                if time.time() - last_poll >= POLL_SECONDS or sync_now.is_set():
+                    sync_now.clear()
+                    last_poll = time.time()
+                    try:
+                        sync_recent()
+                    except Exception as e:
+                        meta_set("last_sync", {"at": int(time.time()), "added": 0, "error": str(e)[:200]})
+                run_enrichment()
+        except Exception:
+            traceback.print_exc()
+        sync_now.wait(3)
+
+
+sync_now = threading.Event()
+
+
+# ───────────────────────────── analytics ─────────────────────────────
+
+def resolve_range(q):
+    now = int(time.time())
+    r = q.get("range", "4w")
+    if r == "custom":
+        return int(q["from"]), int(q["to"])
+    if r.startswith("year:"):
+        y = int(r[5:])
+        return int(datetime(y, 1, 1).timestamp()), int(datetime(y + 1, 1, 1).timestamp())
+    if r == "all":
+        mn = db().execute("SELECT MIN(ts) FROM plays").fetchone()[0] or now - 86400
+        return mn, now + 1
+    days = {"24h": 1, "7d": 7, "4w": 28, "6m": 182, "1y": 365}.get(r, 28)
+    return now - days * 86400, now + 1
+
+
+def period_stats(f, t):
+    r = db().execute(
+        f"""SELECT COALESCE(SUM(ms_played),0) ms, COALESCE(SUM(ms_played>={STREAM_MS}),0) streams,
+            COUNT(DISTINCT COALESCE(track_id, track_name||'|'||artist_name)) tracks,
+            COUNT(DISTINCT artist_name) artists, COUNT(DISTINCT album_name) albums,
+            COUNT(DISTINCT date(ts,'unixepoch','localtime')) days,
+            SUM(CASE WHEN skipped IS NOT NULL THEN skipped END) skips, SUM(skipped IS NOT NULL) skip_base
+            FROM plays WHERE ts>=? AND ts<?""", (f, t)).fetchone()
+    return dict(r)
+
+
+def api_overview(q):
+    f, t = resolve_range(q)
+    cur = period_stats(f, t)
+    span = t - f
+    prev = period_stats(f - span, f)
+    cur["span_days"] = max(1, round(span / 86400))
+    cur["from"], cur["to"] = f, t
+    days = [r[0] for r in db().execute(
+        "SELECT DISTINCT date(ts,'unixepoch','localtime') d FROM plays WHERE ts>=? AND ts<? ORDER BY d", (f, t))]
+    cur["longest_streak"] = longest_streak(days)
+    all_days = [r[0] for r in db().execute("SELECT DISTINCT date(ts,'unixepoch','localtime') d FROM plays ORDER BY d DESC LIMIT 4000")]
+    cur["current_streak"] = current_streak(all_days)
+    return {"current": cur, "previous": prev}
+
+
+def longest_streak(days):
+    best = run = 0
+    prev = None
+    for d in days:
+        dd = date.fromisoformat(d)
+        run = run + 1 if prev and (dd - prev).days == 1 else 1
+        best = max(best, run)
+        prev = dd
+    return best
+
+
+def current_streak(days_desc):
+    if not days_desc:
+        return 0
+    expect = date.today()
+    if date.fromisoformat(days_desc[0]) < expect - timedelta(days=1):
+        return 0
+    if date.fromisoformat(days_desc[0]) != expect:
+        expect -= timedelta(days=1)
+    n = 0
+    for d in days_desc:
+        if date.fromisoformat(d) == expect:
+            n += 1
+            expect -= timedelta(days=1)
+        else:
+            break
+    return n
+
+
+def attach_track_art(rows):
+    ids = [r["track_id"] for r in rows if r.get("track_id")]
+    art = {}
+    if ids:
+        qs = ",".join("?" * len(ids))
+        for r in db().execute(f"SELECT id, image, image_lg, artist_id FROM tracks WHERE id IN ({qs})", ids):
+            art[r["id"]] = dict(r)
+    missing = []
+    for r in rows:
+        a = art.get(r.get("track_id")) or {}
+        r["image"] = a.get("image")
+        r["image_lg"] = a.get("image_lg")
+        if r.get("track_id") and not a.get("image"):
+            missing.append(r["track_id"])
+    queue_enrich(missing)
+    return rows
+
+
+def attach_artist_art(rows):
+    names = [r["artist_name"] for r in rows]
+    art = {}
+    if names:
+        qs = ",".join("?" * len(names))
+        for r in db().execute(f"SELECT name, image, genres FROM artists WHERE name IN ({qs}) AND image IS NOT NULL", names):
+            art[r["name"]] = dict(r)
+        # fall back to an album cover when we don't have an artist photo yet
+        for r in db().execute(f"""SELECT artist_name, image FROM tracks WHERE artist_name IN ({qs}) AND image IS NOT NULL
+                                  GROUP BY artist_name""", names):
+            art.setdefault(r["artist_name"], {"image": r["image"], "fallback": True})
+    missing = []
+    for r in rows:
+        a = art.get(r["artist_name"]) or {}
+        r["image"] = a.get("image")
+        r["genres"] = json.loads(a["genres"]) if a.get("genres") else []
+        if not a or a.get("fallback"):
+            missing.append(r["artist_name"])
+    queue_enrich((), missing)
+    return rows
+
+
+def api_top(q):
+    f, t = resolve_range(q)
+    kind = q.get("kind", "tracks")
+    limit = min(int(q.get("limit", 50)), 200)
+    order = "ms DESC, plays DESC" if q.get("sort") == "ms" else "plays DESC, ms DESC"
+    base = f"SUM(ms_played>={STREAM_MS}) plays, SUM(ms_played) ms"
+    if kind == "artists":
+        rows = db().execute(f"""SELECT artist_name, {base}, COUNT(DISTINCT COALESCE(track_id,track_name)) tracks
+            FROM plays WHERE ts>=? AND ts<? GROUP BY artist_name ORDER BY {order} LIMIT ?""", (f, t, limit))
+        rows = attach_artist_art([dict(r) for r in rows])
+    elif kind == "albums":
+        rows = db().execute(f"""SELECT album_name, artist_name, MAX(track_id) track_id, {base}
+            FROM plays WHERE ts>=? AND ts<? AND album_name IS NOT NULL GROUP BY album_name, artist_name
+            ORDER BY {order} LIMIT ?""", (f, t, limit))
+        rows = attach_track_art([dict(r) for r in rows])
+    else:
+        rows = db().execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name, MAX(album_name) album_name, {base}
+            FROM plays WHERE ts>=? AND ts<? GROUP BY COALESCE(track_id, track_name||'|'||artist_name)
+            ORDER BY {order} LIMIT ?""", (f, t, limit))
+        rows = attach_track_art([dict(r) for r in rows])
+    # previous-period rank for movement arrows
+    span = t - f
+    key = {"artists": "artist_name", "albums": "album_name||'|'||artist_name"}.get(kind, "COALESCE(track_id, track_name||'|'||artist_name)")
+    prev = db().execute(f"""SELECT {key} k FROM plays WHERE ts>=? AND ts<? GROUP BY k
+        ORDER BY SUM(ms_played>={STREAM_MS}) DESC LIMIT 300""", (f - span, f)).fetchall()
+    prank = {r[0]: i + 1 for i, r in enumerate(prev)}
+    for r in rows:
+        k = r["artist_name"] if kind == "artists" else (
+            "%s|%s" % (r["album_name"], r["artist_name"]) if kind == "albums" else (r.get("track_id") or "%s|%s" % (r["track_name"], r["artist_name"])))
+        r["prev_rank"] = prank.get(k)
+    return {"items": rows, "range_all": q.get("range") == "all"}
+
+
+def bucket_expr(bucket):
+    return {
+        "day": "date(ts,'unixepoch','localtime')",
+        "week": "date(ts,'unixepoch','localtime','-6 days','weekday 1')",
+        "month": "strftime('%Y-%m-01',ts,'unixepoch','localtime')",
+    }[bucket]
+
+
+def bucket_keys(f, t, bucket):
+    d = datetime.fromtimestamp(f).date()
+    end = datetime.fromtimestamp(t - 1).date()
+    if bucket == "week":
+        d -= timedelta(days=d.weekday())
+    if bucket == "month":
+        d = d.replace(day=1)
+    keys = []
+    while d <= end:
+        keys.append(d.isoformat())
+        if bucket == "day":
+            d += timedelta(days=1)
+        elif bucket == "week":
+            d += timedelta(days=7)
+        else:
+            d = (d.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return keys
+
+
+def auto_bucket(f, t):
+    days = (t - f) / 86400
+    return "day" if days <= 62 else ("week" if days <= 400 else "month")
+
+
+def series(f, t, where="", params=(), bucket=None):
+    bucket = bucket or auto_bucket(f, t)
+    ex = bucket_expr(bucket)
+    rows = db().execute(f"""SELECT {ex} b, SUM(ms_played) ms, SUM(ms_played>={STREAM_MS}) plays
+        FROM plays WHERE ts>=? AND ts<? {where} GROUP BY b""", (f, t) + tuple(params))
+    got = {r["b"]: (r["ms"], r["plays"]) for r in rows}
+    return {"bucket": bucket, "points": [{"k": k, "ms": got.get(k, (0, 0))[0], "plays": got.get(k, (0, 0))[1]} for k in bucket_keys(f, t, bucket)]}
+
+
+def api_timeline(q):
+    f, t = resolve_range(q)
+    return series(f, t, bucket=q.get("bucket"))
+
+
+def api_clock(q):
+    f, t = resolve_range(q)
+    rows = db().execute("""SELECT CAST(strftime('%w',ts,'unixepoch','localtime') AS INT) dow,
+        CAST(strftime('%H',ts,'unixepoch','localtime') AS INT) hr, SUM(ms_played) ms
+        FROM plays WHERE ts>=? AND ts<? GROUP BY dow, hr""", (f, t))
+    grid = [[0] * 24 for _ in range(7)]
+    for r in rows:
+        grid[(r["dow"] + 6) % 7][r["hr"]] = r["ms"]  # Monday-first
+    return {"grid": grid}
+
+
+def api_calendar(q):
+    y = q.get("year")
+    if y and y != "rolling":
+        f = int(datetime(int(y), 1, 1).timestamp())
+        t = int(datetime(int(y) + 1, 1, 1).timestamp())
+    else:
+        today = date.today()
+        start = today - timedelta(days=364)
+        f = int(datetime(start.year, start.month, start.day).timestamp())
+        t = int(time.time()) + 1
+    return series(f, t, bucket="day")
+
+
+def api_recent(q):
+    limit = min(int(q.get("limit", 40)), 200)
+    rows = [dict(r) for r in db().execute(
+        "SELECT ts, track_id, track_name, artist_name, album_name, ms_played, skipped, source FROM plays ORDER BY ts DESC LIMIT ?", (limit,))]
+    return {"items": attach_track_art(rows)}
+
+
+def api_years(q):
+    rows = db().execute("""SELECT strftime('%Y',ts,'unixepoch','localtime') y, SUM(ms_played) ms
+        FROM plays GROUP BY y ORDER BY y""").fetchall()
+    return {"years": [{"year": int(r["y"]), "ms": r["ms"]} for r in rows]}
+
+
+def api_insights(q):
+    f, t = resolve_range(q)
+    c = db()
+    now = int(time.time())
+    discoveries = [dict(r) for r in c.execute(f"""
+        WITH first AS (SELECT artist_name, MIN(ts) first_ts FROM plays WHERE ms_played>={STREAM_MS} GROUP BY artist_name)
+        SELECT first.artist_name, first.first_ts, COUNT(*) plays FROM first
+        JOIN plays p ON p.artist_name=first.artist_name AND p.ts>=? AND p.ts<? AND p.ms_played>={STREAM_MS}
+        WHERE first.first_ts>=? AND first.first_ts<? GROUP BY first.artist_name ORDER BY plays DESC LIMIT 8""", (f, t, f, t))]
+    attach_artist_art(discoveries)
+
+    obsessions = [dict(r) for r in c.execute(f"""
+        WITH w AS (SELECT COALESCE(track_id, track_name||'|'||artist_name) k, MAX(track_id) track_id, track_name, artist_name,
+                     ts/604800 wk, COUNT(*) n, MIN(ts) start_ts
+                   FROM plays WHERE ts>=? AND ts<? AND ms_played>={STREAM_MS} GROUP BY k, wk)
+        SELECT k, track_id, track_name, artist_name, MAX(n) peak, start_ts FROM w GROUP BY k ORDER BY peak DESC LIMIT 6""", (f, t))]
+    attach_track_art(obsessions)
+
+    forgotten = [dict(r) for r in c.execute(f"""
+        SELECT MAX(track_id) track_id, track_name, artist_name, SUM(ms_played>={STREAM_MS}) plays, MAX(ts) last_ts
+        FROM plays GROUP BY COALESCE(track_id, track_name||'|'||artist_name)
+        HAVING plays>=12 AND last_ts < ? ORDER BY plays DESC LIMIT 8""", (now - 180 * 86400,))]
+    attach_track_art(forgotten)
+
+    loyal = [dict(r) for r in c.execute(f"""
+        SELECT artist_name, COUNT(DISTINCT strftime('%Y-%m',ts,'unixepoch','localtime')) months,
+               MIN(ts) first_ts, MAX(ts) last_ts, SUM(ms_played>={STREAM_MS}) plays
+        FROM plays WHERE ms_played>={STREAM_MS} GROUP BY artist_name ORDER BY months DESC, plays DESC LIMIT 6""")]
+    attach_artist_art(loyal)
+
+    skips = [dict(r) for r in c.execute("""
+        SELECT artist_name, COUNT(*) n, AVG(skipped) rate FROM plays
+        WHERE ts>=? AND ts<? AND skipped IS NOT NULL GROUP BY artist_name HAVING n>=15 ORDER BY rate ASC, n DESC LIMIT 5""", (f, t))]
+    most_skipped = [dict(r) for r in c.execute("""
+        SELECT artist_name, COUNT(*) n, AVG(skipped) rate FROM plays
+        WHERE ts>=? AND ts<? AND skipped IS NOT NULL GROUP BY artist_name HAVING n>=15 ORDER BY rate DESC, n DESC LIMIT 5""", (f, t))]
+    platforms = [dict(r) for r in c.execute("""
+        SELECT platform, SUM(ms_played) ms FROM plays WHERE ts>=? AND ts<? AND platform IS NOT NULL
+        GROUP BY platform ORDER BY ms DESC""", (f, t))]
+    return {"discoveries": discoveries, "obsessions": obsessions, "forgotten": forgotten, "loyal": loyal,
+            "never_skip": skips, "most_skipped": most_skipped, "platforms": normalize_platforms(platforms)}
+
+
+def normalize_platforms(rows):
+    out = {}
+    for r in rows:
+        p = (r["platform"] or "").lower()
+        name = ("iPhone / iOS" if "ios" in p or "iphone" in p else "Android" if "android" in p else
+                "Mac" if "os x" in p or "macos" in p or "mac" in p else "Windows" if "windows" in p else
+                "Web" if "web" in p else "Speaker / TV" if any(k in p for k in ("cast", "sonos", "tv", "speaker", "partner")) else "Other")
+        out[name] = out.get(name, 0) + r["ms"]
+    return sorted(({"name": k, "ms": v} for k, v in out.items()), key=lambda x: -x["ms"])
+
+
+def api_artist(q):
+    name = q["name"]
+    f, t = resolve_range(q)
+    c = db()
+    tot = dict(c.execute(f"""SELECT SUM(ms_played) ms, SUM(ms_played>={STREAM_MS}) plays, MIN(ts) first_ts, MAX(ts) last_ts,
+        COUNT(DISTINCT COALESCE(track_id,track_name)) tracks FROM plays WHERE artist_name=?""", (name,)).fetchone())
+    inr = dict(c.execute(f"SELECT SUM(ms_played) ms, SUM(ms_played>={STREAM_MS}) plays FROM plays WHERE artist_name=? AND ts>=? AND ts<?",
+                         (name, f, t)).fetchone())
+    first = c.execute(f"SELECT track_name, ts FROM plays WHERE artist_name=? AND ms_played>={STREAM_MS} ORDER BY ts LIMIT 1", (name,)).fetchone()
+    rank = c.execute(f"""SELECT COUNT(*)+1 FROM (SELECT artist_name, SUM(ms_played>={STREAM_MS}) p FROM plays GROUP BY artist_name)
+        WHERE p > ?""", (tot["plays"] or 0,)).fetchone()[0]
+    tracks = attach_track_art([dict(r) for r in c.execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name,
+        SUM(ms_played>={STREAM_MS}) plays, SUM(ms_played) ms, MIN(ts) first_ts FROM plays WHERE artist_name=?
+        GROUP BY COALESCE(track_id, track_name) ORDER BY plays DESC LIMIT 12""", (name,))])
+    mn = tot["first_ts"] or int(time.time())
+    hist = series(mn, int(time.time()) + 1, "AND artist_name=?", (name,))
+    head = attach_artist_art([{"artist_name": name}])[0]
+    return {"name": name, "image": head.get("image"), "genres": head.get("genres"), "total": tot, "in_range": inr,
+            "first": dict(first) if first else None, "rank": rank, "tracks": tracks, "history": hist}
+
+
+def api_track(q):
+    c = db()
+    if q.get("id"):
+        where, params = "track_id=?", (q["id"],)
+    else:
+        where, params = "track_name=? AND artist_name=?", (q["name"], q["artist"])
+    tot = c.execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name, MAX(album_name) album_name, SUM(ms_played) ms,
+        SUM(ms_played>={STREAM_MS}) plays, MIN(ts) first_ts, MAX(ts) last_ts, AVG(skipped) skip_rate
+        FROM plays WHERE {where}""", params).fetchone()
+    if not tot or not tot["track_name"]:
+        return {"error": "not found"}
+    tot = attach_track_art([dict(tot)])[0]
+    rank = c.execute(f"""SELECT COUNT(*)+1 FROM (SELECT SUM(ms_played>={STREAM_MS}) p FROM plays
+        GROUP BY COALESCE(track_id, track_name||'|'||artist_name)) WHERE p > ?""", (tot["plays"] or 0,)).fetchone()[0]
+    hist = series(tot["first_ts"], int(time.time()) + 1, "AND " + where, params)
+    return {**tot, "rank": rank, "history": hist}
+
+
+def api_search(q):
+    s = "%" + q.get("q", "").strip() + "%"
+    if len(s) < 3:
+        return {"artists": [], "tracks": []}
+    artists = [dict(r) for r in db().execute(f"""SELECT artist_name, SUM(ms_played>={STREAM_MS}) plays FROM plays
+        WHERE artist_name LIKE ? GROUP BY artist_name ORDER BY plays DESC LIMIT 6""", (s,))]
+    tracks = [dict(r) for r in db().execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name, SUM(ms_played>={STREAM_MS}) plays
+        FROM plays WHERE track_name LIKE ? GROUP BY COALESCE(track_id, track_name||'|'||artist_name) ORDER BY plays DESC LIMIT 8""", (s,))]
+    return {"artists": attach_artist_art(artists), "tracks": attach_track_art(tracks)}
+
+
+now_cache = {"at": 0, "data": None}
+
+
+def api_now(q):
+    if DEMO:
+        return demo_now()
+    if not sp.connected():
+        return {"playing": False}
+    if time.time() - now_cache["at"] < 4:
+        return now_cache["data"]
+    try:
+        d = sp.get("/me/player", {"additional_types": "track"})
+    except SpotifyError as e:
+        return {"playing": False, "error": str(e)[:200]}
+    out = {"playing": False}
+    if d and d.get("item") and d["item"].get("type") == "track":
+        it = d["item"]
+        sm, lg = pick_images((it.get("album") or {}).get("images"))
+        with write_lock:
+            upsert_track(it)
+            db().commit()
+        out = {"playing": bool(d.get("is_playing")), "track_id": it["id"], "track_name": it["name"],
+               "artist_name": ", ".join(a["name"] for a in it.get("artists", [])), "album_name": it["album"]["name"],
+               "image": sm, "image_lg": lg, "progress_ms": d.get("progress_ms") or 0, "duration_ms": it.get("duration_ms"),
+               "device": (d.get("device") or {}).get("name"), "shuffle": d.get("shuffle_state"), "fetched_at": time.time()}
+        tp = db().execute(f"SELECT SUM(ms_played>={STREAM_MS}) FROM plays WHERE track_id=?", (it["id"],)).fetchone()[0]
+        out["your_plays"] = tp or 0
+    now_cache.update(at=time.time(), data=out)
+    return out
+
+
+def api_status(q):
+    c = db()
+    counts = dict(c.execute("SELECT COUNT(*) plays, SUM(source='export') export_plays, SUM(source='api') api_plays, MIN(ts) first_ts, MAX(ts) last_ts FROM plays").fetchone())
+    user = None
+    if not DEMO and sp.connected():
+        user = meta_get("user")
+        if not user:
+            try:
+                me = sp.get("/me")
+                sm, _ = pick_images(me.get("images"))
+                user = {"name": me.get("display_name") or me.get("id"), "image": sm}
+                meta_set("user", user)
+            except Exception:
+                pass
+    return {"demo": DEMO, "configured": bool(sp.client_id) or DEMO, "connected": sp.connected() or DEMO, "user": user or ({"name": "Demo listener"} if DEMO else None),
+            "redirect_uri": REDIRECT_URI, "counts": counts, "last_sync": meta_get("last_sync"), "last_import": meta_get("last_import"),
+            "poll_seconds": POLL_SECONDS}
+
+
+
+# ───────────────────────────── play mode ─────────────────────────────
+
+SEASONS = {12: "Winter", 1: "Winter", 2: "Winter", 3: "Spring", 4: "Spring", 5: "Spring",
+           6: "Summer", 7: "Summer", 8: "Summer", 9: "Autumn", 10: "Autumn", 11: "Autumn"}
+
+
+def _seed(s):
+    return sum(ord(c) * (i + 1) for i, c in enumerate(str(s)))
+
+
+def api_play_eras(q):
+    """Split lifetime history into 'eras': runs of quarters defined by the artist who was
+    most over-represented then compared with your all-time baseline."""
+    c = db()
+    rows = c.execute(f"""SELECT CAST(strftime('%Y',ts,'unixepoch','localtime') AS INT) y,
+        (CAST(strftime('%m',ts,'unixepoch','localtime') AS INT)-1)/3 qt, artist_name, COUNT(*) n
+        FROM plays WHERE ms_played>={STREAM_MS} GROUP BY y, qt, artist_name""").fetchall()
+    quarters, overall = {}, {}
+    for r in rows:
+        quarters.setdefault((r["y"], r["qt"]), {})[r["artist_name"]] = r["n"]
+        overall[r["artist_name"]] = overall.get(r["artist_name"], 0) + r["n"]
+    grand = sum(overall.values()) or 1
+    picks = []
+    for key in sorted(quarters):
+        arts = quarters[key]
+        total = sum(arts.values())
+        if total < 25:
+            continue
+        best, best_score = None, 0
+        for a, n in arts.items():
+            if n < 8:
+                continue
+            share = n / total
+            score = share * (share / (overall[a] / grand)) ** 0.5
+            if score > best_score:
+                best, best_score = a, score
+        if best:
+            picks.append((key, best))
+    merged = []
+    for key, a in picks:
+        if merged and merged[-1]["artist"] == a:
+            merged[-1]["end"] = key
+        else:
+            merged.append({"artist": a, "start": key, "end": key})
+    now = int(time.time())
+    eras = []
+    for m in merged[-14:]:
+        (y0, q0), (y1, q1) = m["start"], m["end"]
+        f = int(datetime(y0, q0 * 3 + 1, 1).timestamp())
+        ey, em = (y1 + 1, 1) if q1 == 3 else (y1, q1 * 3 + 4)
+        t = min(int(datetime(ey, em, 1).timestamp()), now + 1)
+        tot = dict(c.execute(f"SELECT SUM(ms_played) ms, SUM(ms_played>={STREAM_MS}) plays FROM plays WHERE ts>=? AND ts<?", (f, t)).fetchone())
+        arts = [dict(r) for r in c.execute(f"""SELECT artist_name, SUM(ms_played>={STREAM_MS}) plays FROM plays
+            WHERE ts>=? AND ts<? GROUP BY artist_name ORDER BY plays DESC LIMIT 4""", (f, t))]
+        tracks = attach_track_art([dict(r) for r in c.execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name,
+            SUM(ms_played>={STREAM_MS}) plays FROM plays WHERE ts>=? AND ts<?
+            GROUP BY COALESCE(track_id, track_name||'|'||artist_name) ORDER BY plays DESC LIMIT 5""", (f, t))])
+        lead = dict(c.execute(f"SELECT SUM(ms_played>={STREAM_MS}) plays FROM plays WHERE artist_name=? AND ts>=? AND ts<?",
+                              (m["artist"], f, t)).fetchone())
+        anthem = next((x for x in tracks if x["artist_name"] == m["artist"]), tracks[0] if tracks else None)
+        season = SEASONS[q0 * 3 + 2]
+        a = m["artist"]
+        an = anthem["track_name"] if anthem else a
+        titles = [f"The {a} Era", f"{season} of “{an}”", f"Life According to {a}", f"{a} on Repeat",
+                  f"“{an}” & Other Obsessions", f"Songs for {season} Nights"]
+        eras.append({"artist": a, "from": f, "to": t, "title": titles[_seed(a + str(f)) % len(titles)],
+                     "season": season, "ms": tot["ms"], "plays": tot["plays"],
+                     "share": (lead["plays"] or 0) / max(1, tot["plays"] or 1), "artists": arts, "tracks": tracks,
+                     "anthem": anthem})
+    attach_artist_art([{"artist_name": e["artist"]} for e in eras])
+    return {"eras": eras}
+
+
+def api_play_firsts(q):
+    """Rounds for the Time Machine game: songs you know well, and when you first heard them."""
+    n = min(int(q.get("n", 5)), 10)
+    c = db()
+    pool = [dict(r) for r in c.execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name, MAX(album_name) album_name,
+        SUM(ms_played>={STREAM_MS}) plays, MIN(CASE WHEN ms_played>={STREAM_MS} THEN ts END) first_ts
+        FROM plays GROUP BY COALESCE(track_id, track_name||'|'||artist_name) HAVING plays>=8 ORDER BY plays DESC LIMIT 250""")]
+    mn, mx = c.execute("SELECT MIN(ts), MAX(ts) FROM plays").fetchone()
+    # prefer songs whose first listen isn't right at the start of your history (those are too easy)
+    late = [p for p in pool if p["first_ts"] and p["first_ts"] > mn + 14 * 86400]
+    src = late if len(late) >= n else pool
+    picks = random.sample(src, min(n, len(src)))
+    for p in picks:
+        prev = c.execute("SELECT track_name, artist_name FROM plays WHERE ts<? AND ts>? ORDER BY ts DESC LIMIT 1",
+                         (p["first_ts"], p["first_ts"] - 3 * 3600)).fetchone()
+        p["before"] = dict(prev) if prev else None
+    attach_track_art(picks)
+    return {"rounds": picks, "min_ts": mn, "max_ts": mx}
+
+
+ARCHETYPES = {
+    "night": ("Nocturnal", "Night Owl", "Your best listening happens after dark."),
+    "loyal": ("Faithful", "Devotee", "You find your artists and you stay."),
+    "explore": ("Restless", "Wanderer", "Always one new artist away from a new favorite."),
+    "repeat": ("Obsessive", "Looper", "When a song hits, you wear the grooves out."),
+    "patient": ("Patient", "Completionist", "You let songs finish. Rare these days."),
+    "weekend": ("Saturday", "Weekender", "Music is how you mark time off."),
+}
+
+
+def api_play_profile(q):
+    f, t = resolve_range(q)
+    c = db()
+    tot = dict(c.execute(f"""SELECT SUM(ms_played) ms, SUM(ms_played>={STREAM_MS}) plays,
+        COUNT(DISTINCT artist_name) artists, COUNT(DISTINCT COALESCE(track_id,track_name)) tracks,
+        SUM(CASE WHEN CAST(strftime('%H',ts,'unixepoch','localtime') AS INT) >= 22
+                   OR CAST(strftime('%H',ts,'unixepoch','localtime') AS INT) < 4 THEN ms_played ELSE 0 END) night_ms,
+        SUM(CASE WHEN strftime('%w',ts,'unixepoch','localtime') IN ('0','6') THEN ms_played ELSE 0 END) wknd_ms,
+        AVG(skipped) skip_rate FROM plays WHERE ts>=? AND ts<?""", (f, t)).fetchone())
+    if not tot["plays"]:
+        return {"empty": True}
+    top5 = sum(r[0] for r in c.execute(f"""SELECT SUM(ms_played>={STREAM_MS}) p FROM plays WHERE ts>=? AND ts<?
+        GROUP BY artist_name ORDER BY p DESC LIMIT 5""", (f, t)))
+    clamp = lambda v: max(0.0, min(1.0, v))
+    ms = tot["ms"] or 1
+    axes = {
+        "night": clamp((tot["night_ms"] / ms) / 0.35),
+        "loyal": clamp((top5 / tot["plays"] - 0.2) / 0.6),
+        "explore": clamp((tot["artists"] / tot["plays"] * 100) / 20),
+        "repeat": clamp((tot["plays"] / max(1, tot["tracks"]) - 1) / 14),
+        "patient": None if tot["skip_rate"] is None else clamp((1 - tot["skip_rate"] - 0.5) / 0.5),
+        "weekend": clamp((tot["wknd_ms"] / ms - 0.2) / 0.25),
+    }
+    ranked = sorted((k for k in axes if axes[k] is not None), key=lambda k: -axes[k])
+    first, second = ranked[0], ranked[1]
+    hours = ms / 3.6e6
+    rarity = ("Common" if hours < 50 else "Uncommon" if hours < 200 else "Rare" if hours < 600
+              else "Epic" if hours < 1500 else "Legendary")
+    top_artist = c.execute(f"""SELECT artist_name FROM plays WHERE ts>=? AND ts<? GROUP BY artist_name
+        ORDER BY SUM(ms_played>={STREAM_MS}) DESC LIMIT 1""", (f, t)).fetchone()
+    obs = c.execute(f"""SELECT track_name, artist_name, COUNT(*) n FROM plays WHERE ts>=? AND ts<? AND ms_played>={STREAM_MS}
+        GROUP BY COALESCE(track_id, track_name||'|'||artist_name), ts/604800 ORDER BY n DESC LIMIT 1""", (f, t)).fetchone()
+    peak = c.execute("""SELECT CAST(strftime('%H',ts,'unixepoch','localtime') AS INT) h, SUM(ms_played) m FROM plays
+        WHERE ts>=? AND ts<? GROUP BY h ORDER BY m DESC LIMIT 1""", (f, t)).fetchone()
+    return {"axes": axes, "name": ARCHETYPES[second][0] + " " + ARCHETYPES[first][1], "blurb": ARCHETYPES[first][2],
+            "primary": first, "secondary": second, "rarity": rarity, "hours": hours, "plays": tot["plays"],
+            "artists": tot["artists"], "tracks": tot["tracks"], "skip_rate": tot["skip_rate"],
+            "top_artist": top_artist[0] if top_artist else None, "obsession": dict(obs) if obs else None,
+            "peak_hour": peak["h"] if peak else None}
+
+
+# ───────────────────────────── demo data ─────────────────────────────
+
+DEMO_ARTISTS = [
+    ("Velvet Lanterns", ["Glasshouse", "Low Tide Choir", "Copper Moon", "Hallway Light", "Paper Planets", "Wavelength"]),
+    ("Mira Okafor", ["Saltwater", "Northbound", "Fever Dream", "Quiet Riot Girl", "Satellites"]),
+    ("Kitsune Drive", ["Neon Rain", "Night Bus", "Afterhours", "Pixel Heart", "Overpass", "Crosswalk"]),
+    ("The Hollow Pines", ["Cedar", "Smoke Signals", "Old Roads", "Kindling"]),
+    ("Sable & Rook", ["Ink", "Two Moons", "Cathedral", "Brass Lungs", "Undertow"]),
+    ("Juniper Vale", ["Orchard", "Golden Hour", "Linen", "Featherweight"]),
+    ("DJ Lumen", ["Strobe", "Bassline Prayer", "4AM", "Polaroid"]),
+    ("Ana Castell", ["Mar Abierto", "Lenta", "Ciudad Dormida", "Faro"]),
+    ("Static Bloom", ["Radio Silence", "Overgrown", "Fuzz Pedal Love"]),
+    ("Theo Marlowe", ["Ballad of the Ferry", "Cold Coffee", "Late Bloomer", "Elm Street"]),
+    ("Tidepool Club", ["Tropic", "Heatwave Sunday"]),
+    ("Noor", ["Desert Bloom", "Halcyon", "Mirage", "Starlit"]),
+    ("Black Coral", ["Depths", "Pressure", "Bioluminescent"]),
+    ("Ellis Park", ["Summer Job", "Bike Lights", "Graduation"]),
+    ("Yume Tanaka", ["Hanabi", "Last Train", "Kissaten"]),
+]
+
+
+def build_demo():
+    c = db()
+    if c.execute("SELECT COUNT(*) FROM plays").fetchone()[0]:
+        return
+    print("Generating demo data…")
+    rng = random.Random(7)
+    now = int(time.time())
+    start = now - 3 * 365 * 86400
+    rows = []
+    weights = [rng.random() ** 2 for _ in DEMO_ARTISTS]
+    eras = [(0 if i < 4 else rng.randint(0, 1080), rng.randint(120, 700)) for i in range(len(DEMO_ARTISTS))]
+    for d in range(3 * 365):
+        day0 = start + d * 86400
+        n = max(0, int(rng.gauss(32, 14)))
+        for _ in range(n):
+            hr = rng.choices(range(24), weights=[1, .5, .3, .2, .1, .1, .4, 1, 2, 2.5, 2.5, 2.4, 2.2, 2.3, 2.5, 2.8, 3, 3.2, 3.4, 3.6, 3.8, 3.4, 2.6, 1.6])[0]
+            ts = day0 + hr * 3600 + rng.randint(0, 3599)
+            if ts > now:
+                continue
+            w = [weights[i] * (0 if d < eras[i][0] else 2.5 if d <= eras[i][0] + eras[i][1] else 0.2) for i in range(len(DEMO_ARTISTS))]
+            ai = rng.choices(range(len(DEMO_ARTISTS)), weights=w)[0]
+            artist, songs = DEMO_ARTISTS[ai]
+            si = min(int(rng.expovariate(0.7)), len(songs) - 1)
+            dur = 150000 + (sum(map(ord, songs[si])) * 997 % 120000)
+            skipped = rng.random() < 0.12 + 0.03 * si
+            ms = rng.randint(3000, 40000) if skipped else dur
+            rows.append((ts, "demo%02d%02d" % (ai, si), songs[si], artist, artist + " — LP", ms, int(skipped), int(rng.random() < .6),
+                         "trackdone", "fwdbtn" if skipped else "trackdone", rng.choice(["iOS 18.1 (iPhone15,2)", "OS X 15.0 [arm 2]", "web_player", "Partner sonos"]),
+                         "US", 0, "demo"))
+    c.executemany("""INSERT INTO plays(ts,track_id,track_name,artist_name,album_name,ms_played,skipped,shuffle,
+        reason_start,reason_end,platform,country,offline,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+    c.commit()
+    print("  %d demo plays" % len(rows))
+
+
+def demo_now():
+    r = db().execute("SELECT track_id, track_name, artist_name, album_name FROM plays ORDER BY ts DESC LIMIT 1").fetchone()
+    dur = 214000
+    return {"playing": True, "track_id": r["track_id"], "track_name": r["track_name"], "artist_name": r["artist_name"],
+            "album_name": r["album_name"], "image": None, "progress_ms": int((time.time() * 1000) % dur), "duration_ms": dur,
+            "device": "MacBook Pro", "fetched_at": time.time(), "your_plays": 42}
+
+
+# ───────────────────────────── http ─────────────────────────────
+
+ROUTES = {
+    "/api/status": api_status, "/api/overview": api_overview, "/api/top": api_top, "/api/timeline": api_timeline,
+    "/api/clock": api_clock, "/api/calendar": api_calendar, "/api/recent": api_recent, "/api/years": api_years,
+    "/api/insights": api_insights, "/api/artist": api_artist, "/api/track": api_track, "/api/search": api_search,
+    "/api/now": api_now, "/api/play/eras": api_play_eras, "/api/play/firsts": api_play_firsts,
+    "/api/play/profile": api_play_profile,
+}
+MIME = {".webmanifest": "application/manifest+json", ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json"):
+        if not isinstance(body, (bytes, bytearray)):
+            body = json.dumps(body, default=str).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def redirect(self, url):
+        self.send_response(302)
+        self.send_header("Location", url)
+        self.end_headers()
+
+    def same_origin(self):
+        origin = self.headers.get("Origin")
+        return origin in (None, "http://%s:%d" % (HOST, PORT), "http://localhost:%d" % PORT)
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        try:
+            if u.path in ROUTES:
+                return self.send(200, ROUTES[u.path](q))
+            if u.path == "/login":
+                if not sp.client_id:
+                    return self.redirect("/")
+                return self.redirect(sp.auth_url())
+            if u.path == "/callback":
+                if "error" in q:
+                    return self.redirect("/?auth_error=" + urllib.parse.quote(q["error"]))
+                sp.exchange(q["code"], q.get("state"))
+                meta_set("user", None)
+                sync_now.set()
+                return self.redirect("/?connected=1")
+            path = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
+            full = os.path.normpath(os.path.join(STATIC, path))
+            if not full.startswith(STATIC) or not os.path.isfile(full):
+                full = os.path.join(STATIC, "index.html")
+            with open(full, "rb") as fh:
+                self.send(200, fh.read(), MIME.get(os.path.splitext(full)[1], "application/octet-stream"))
+        except SpotifyError as e:
+            self.send(502, {"error": str(e)})
+        except Exception as e:
+            traceback.print_exc()
+            self.send(500, {"error": str(e)})
+
+    def do_POST(self):
+        if not self.same_origin():
+            return self.send(403, {"error": "cross-origin request refused"})
+        u = urllib.parse.urlparse(self.path)
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n) if n else b""
+        try:
+            if u.path == "/api/config":
+                cid = (json.loads(body or b"{}").get("client_id") or "").strip()
+                if not cid.isalnum() or len(cid) < 20:
+                    return self.send(400, {"error": "That doesn't look like a Spotify Client ID (32 letters/numbers)."})
+                write_json(CONFIG_PATH, {"client_id": cid})
+                return self.send(200, {"ok": True})
+            if u.path == "/api/import":
+                name = urllib.parse.parse_qs(u.query).get("name", ["upload.json"])[0]
+                res = import_bytes(name, body)
+                sync_now.set()
+                return self.send(200, res)
+            if u.path == "/api/sync":
+                sync_now.set()
+                return self.send(200, {"ok": True})
+            if u.path == "/api/logout":
+                if os.path.exists(TOKEN_PATH):
+                    os.remove(TOKEN_PATH)
+                meta_set("user", None)
+                return self.send(200, {"ok": True})
+            self.send(404, {"error": "not found"})
+        except Exception as e:
+            traceback.print_exc()
+            self.send(500, {"error": str(e)})
+
+
+def main():
+    init_db()
+    if len(sys.argv) >= 3 and sys.argv[1] == "import":
+        for p in sys.argv[2:]:
+            paths = [os.path.join(p, f) for f in sorted(os.listdir(p))] if os.path.isdir(p) else [p]
+            for fp in paths:
+                if fp.endswith((".json", ".zip")):
+                    with open(fp, "rb") as fh:
+                        print(os.path.basename(fp), import_bytes(os.path.basename(fp), fh.read()))
+        return
+    if DEMO:
+        build_demo()
+    threading.Thread(target=worker, daemon=True).start()
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    print("encore %s→ http://%s:%d" % ("(demo) " if DEMO else "", HOST, PORT))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

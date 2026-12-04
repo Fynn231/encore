@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>encore</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23ff7a45'/><circle cx='16' cy='16' r='5' fill='%230b0b0f'/></svg>">
+  <meta name="theme-color" content="#0a0a0d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="encore">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="play.css">
+</head>
+<body>
+  <div class="ambient" id="ambient"></div>
+
+  <header class="top">
+    <div class="brand"><span class="disc"></span>encore</div>
+    <nav class="ranges" id="ranges" aria-label="Time range"></nav>
+    <div class="top-right">
+      <button class="play-btn" id="playBtn"><svg viewBox="0 0 12 12"><path d="M2 1l9 5-9 5z"/></svg>Play</button>
+      <button class="search-btn" id="searchBtn"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>Search</span><kbd>⌘K</kbd></button>
+      <div class="sync" id="sync" title=""><span class="dot"></span><span class="sync-label">—</span></div>
+      <button class="avatar" id="avatarBtn" aria-label="Menu"></button>
+      <div class="menu" id="menu" hidden>
+        <button data-act="sync">Sync now</button>
+        <button data-act="import">Import Spotify export…</button>
+        <button data-act="setup">Connection settings</button>
+        <button data-act="logout" class="danger">Disconnect Spotify</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="app">
+    <section class="hero">
+      <article class="now card" id="now"></article>
+      <div class="stats" id="stats"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div><h2>Listening over time</h2><p class="sub" id="timelineSub"></p></div>
+        <div class="seg" id="timelineMetric"><button data-v="ms" class="on">Minutes</button><button data-v="plays">Streams</button></div>
+      </div>
+      <div class="chart" id="timeline"></div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2>Top artists</h2>
+          <div class="seg small" data-sort="artists"><button data-v="plays" class="on">Streams</button><button data-v="ms">Minutes</button></div>
+        </div>
+        <div id="topArtists"></div>
+        <button class="more" data-more="artists">Show top 50</button>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Top tracks</h2>
+          <div class="seg small" data-sort="tracks"><button data-v="plays" class="on">Streams</button><button data-v="ms">Minutes</button></div>
+        </div>
+        <div id="topTracks"></div>
+        <button class="more" data-more="tracks">Show top 50</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>Top albums</h2></div>
+      <div class="albums" id="topAlbums"></div>
+    </section>
+
+    <section class="grid-2 uneven">
+      <div class="card">
+        <div class="card-head"><div><h2>When you listen</h2><p class="sub" id="clockSub"></p></div></div>
+        <div id="clock"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Where you listen</h2></div>
+        <div id="platforms"></div>
+        <div class="card-head tight"><h2>Skip habits</h2></div>
+        <div id="skips"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div><h2>Every day</h2><p class="sub" id="calSub"></p></div>
+        <div class="seg small" id="calYears"></div>
+      </div>
+      <div id="calendar"></div>
+    </section>
+
+    <section class="insights" id="insights"></section>
+
+    <section class="card">
+      <div class="card-head"><div><h2>Recently played</h2><p class="sub">Updates live while encore is running</p></div></div>
+      <div id="recent" class="recent"></div>
+    </section>
+
+    <footer class="foot" id="foot"></footer>
+  </main>
+
+  <aside class="drawer" id="drawer" aria-hidden="true">
+    <button class="drawer-close" id="drawerClose" aria-label="Close">×</button>
+    <div id="drawerBody"></div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+
+  <div class="palette" id="palette" hidden>
+    <div class="palette-box">
+      <input id="paletteInput" placeholder="Search your artists and tracks…" autocomplete="off">
+      <div id="paletteResults"></div>
+    </div>
+  </div>
+
+  <div class="play" id="play" hidden>
+    <div class="p-top"><button class="p-back" id="pBack" hidden>← Crate</button><span class="brand">encore <span style="opacity:.45">play</span></span><button class="p-close" id="pClose">Close ✕</button></div>
+    <div class="p-stage" id="pStage"></div>
+  </div>
+  <div class="setup" id="setup" hidden></div>
+  <div class="dropzone" id="dropzone" hidden><div>Drop your Spotify export<br><small>.zip or Streaming_History_*.json</small></div></div>
+  <input type="file" id="fileInput" multiple accept=".zip,.json" hidden>
+  <div class="tooltip" id="tip" hidden></div>
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="local.js"></script>
+  <script src="app.js"></script>
+  <script src="play.js"></script>
+</body>
+</html>
