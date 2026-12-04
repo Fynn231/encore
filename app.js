@@ -717,8 +717,8 @@ function showSetup(st) {
 }
 
 async function importFiles(files) {
-  files = [...files].filter((f) => /\.(zip|json)$/i.test(f.name));
-  if (!files.length) return toast("Drop a .zip or Streaming_History .json file");
+  files = [...files].filter((f) => /\.(zip|json|csv)$/i.test(f.name));
+  if (!files.length) return toast("Drop a Spotify or Apple Music .zip, .json or .csv file");
   let tot = { added: 0, merged: 0, dup: 0, files: 0 };
   for (const [i, f] of files.entries()) {
     toast(`Importing ${f.name} (${i + 1}/${files.length})…`, 60000);
@@ -727,7 +727,7 @@ async function importFiles(files) {
       for (const k in tot) tot[k] += r[k] || 0;
     } catch (e) { toast(`${f.name}: ${e.message}`, 6000); return; }
   }
-  toast(tot.files ? `Imported ${fmt(tot.added)} new plays from ${tot.files} file(s)` + (tot.merged ? `, upgraded ${fmt(tot.merged)} live plays` : "") + (tot.dup ? `, skipped ${fmt(tot.dup)} duplicates` : "") : "No Spotify streaming history found in that file", 7000);
+  toast(tot.files ? `Imported ${fmt(tot.added)} new plays from ${tot.files} file(s)` + (tot.merged ? `, upgraded ${fmt(tot.merged)} live plays` : "") + (tot.dup ? `, skipped ${fmt(tot.dup)} duplicates` : "") : "No Spotify or Apple Music listening history found in that file", 7000);
   $("#setup").hidden = true;
   loadAll(); await pollStatus();
   const pend = localStorage.getItem("encorePendingDuet");

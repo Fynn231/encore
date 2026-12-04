@@ -104,6 +104,77 @@ async function downloadSVG(svg, w, h, name) {
 const downloads = {};  // id -> [svg, w, h, filename]
 function dlButton(id, label) { return `<button class="p-cta ghost" data-dl="${id}">↓ ${label}</button>`; }
 
+/* ── sound: everything synthesized live with Web Audio (no audio files) ── */
+const Snd = (() => {
+  let ctx = null, master = null, crackle = null;
+  let on = localStorage.getItem("encoreSound") !== "off";
+  function ensure() {
+    if (!on) return null;
+    if (!ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      ctx = new AC(); master = ctx.createGain(); master.gain.value = 0.55; master.connect(ctx.destination);
+    }
+    if (ctx.state === "suspended") ctx.resume();
+    return ctx;
+  }
+  function noiseBuffer(secs, pops) {
+    const n = Math.floor(ctx.sampleRate * secs), b = ctx.createBuffer(1, n, ctx.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < n; i++) {
+      d[i] = (Math.random() * 2 - 1) * 0.035;                                      // surface hiss
+      if (pops && Math.random() < pops) d[i] += (Math.random() < 0.5 ? -1 : 1) * (0.3 + Math.random() * 0.6);  // dust pops
+    }
+    return b;
+  }
+  function tone(freq, start, dur, { type = "sine", gain = 0.18, attack = 0.02, detune = 0 } = {}) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type; o.frequency.value = freq; o.detune.value = detune;
+    g.gain.setValueAtTime(0, start); g.gain.linearRampToValueAtTime(gain, start + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    o.connect(g); g.connect(master); o.start(start); o.stop(start + dur + 0.05);
+  }
+  const hz = (midi) => 440 * Math.pow(2, (midi - 69) / 12);
+  return {
+    get on() { return on; },
+    toggle() { on = !on; localStorage.setItem("encoreSound", on ? "on" : "off"); if (!on) this.crackleStop(); else ensure(); return on; },
+    needle() {   // needle touching vinyl: a soft thump and a brush of noise
+      if (!ensure()) return;
+      const t = ctx.currentTime, src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+      src.buffer = noiseBuffer(0.35, 0.002); f.type = "lowpass"; f.frequency.value = 1800;
+      g.gain.setValueAtTime(0.9, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      src.connect(f); f.connect(g); g.connect(master); src.start(t);
+      tone(70, t, 0.25, { gain: 0.35, attack: 0.005 });
+    },
+    crackleStart() {
+      if (!ensure() || crackle) return;
+      const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+      src.buffer = noiseBuffer(4, 0.00035); src.loop = true;
+      f.type = "bandpass"; f.frequency.value = 2400; f.Q.value = 0.6; g.gain.value = 0;
+      g.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 1.2);
+      src.connect(f); f.connect(g); g.connect(master); src.start();
+      crackle = { src, g };
+    },
+    crackleStop() {
+      if (!crackle || !ctx) return;
+      const c = crackle; crackle = null;
+      c.g.gain.cancelScheduledValues(ctx.currentTime); c.g.gain.setValueAtTime(c.g.gain.value, ctx.currentTime);
+      c.g.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.6); c.src.stop(ctx.currentTime + 0.7);
+    },
+    tick() { if (!ensure()) return; tone(1400, ctx.currentTime, 0.05, { type: "triangle", gain: 0.05, attack: 0.002 }); },
+    reveal(seed = "") {   // a warm rolled chord; the key comes from the record's seed so each one sounds a little different
+      if (!ensure()) return;
+      const root = 50 + (hashHue(String(seed)) % 7), t = ctx.currentTime;
+      [0, 7, 12, 16, 19, 24].forEach((iv, i) => {
+        tone(hz(root + iv), t + i * 0.07, 2.4 - i * 0.15, { type: i < 2 ? "triangle" : "sine", gain: 0.11, attack: 0.03, detune: (i % 2 ? 4 : -4) });
+      });
+      tone(hz(root + 31), t + 0.5, 1.2, { gain: 0.04 });   // a little sparkle on top
+    },
+    win() { if (!ensure()) return; const t = ctx.currentTime; tone(hz(72), t, 0.25, { type: "triangle", gain: 0.14 }); tone(hz(79), t + 0.1, 0.45, { type: "triangle", gain: 0.14 }); },
+    miss() { if (!ensure()) return; const t = ctx.currentTime; tone(hz(64), t, 0.3, { type: "sawtooth", gain: 0.05 }); tone(hz(58), t + 0.14, 0.5, { type: "sawtooth", gain: 0.05 }); },
+    chime(k) { if (!ensure()) return; const t = ctx.currentTime, n = 60 + Math.round(k * 19); tone(hz(n), t, 0.9, { gain: 0.12 }); tone(hz(n + 7), t + 0.08, 1.1, { gain: 0.08 }); },
+  };
+})();
+
 /* ── shell ── */
 const rangeQS = (r) => (typeof r === "string" ? "range=" + encodeURIComponent(r) : `range=custom&from=${r.from}&to=${r.to}`);
 function rangeLabel(r) {
@@ -132,6 +203,7 @@ async function openPlay(view = "hub", opts) {
   show(view, opts);
 }
 function closePlay() {
+  Snd.crackleStop();
   stopStory();
   PLAY.hidden = true;
   document.body.style.overflow = "";
@@ -171,7 +243,7 @@ function renderHub() {
 
 /* ── story engine ── */
 let story = null;
-function stopStory() { if (story) { clearTimeout(story.t); story = null; } }
+function stopStory() { if (story) { clearTimeout(story.t); story = null; } Snd.crackleStop(); }
 function runStory(scenes) {
   const root = STAGE();
   root.innerHTML = `<div class="story"><div class="grooves">${scenes.map(() => "<i></i>").join("")}</div>
@@ -187,6 +259,7 @@ function runStory(scenes) {
     const sc = $("#scene");
     sc.innerHTML = `<div class="scene-inner">${scenes[i].html}</div>`;
     scenes[i].after && scenes[i].after(sc);
+    if (scenes[i].sound === "reveal") Snd.reveal(scenes[i].seed || i); else if (i > 0) Snd.tick();
     clearTimeout(story.t);
     if (i < scenes.length - 1) story.t = setTimeout(() => go(i + 1), scenes[i].dur || 9000);
   };
@@ -196,6 +269,7 @@ function runStory(scenes) {
     const r = e.currentTarget.getBoundingClientRect();
     go(e.clientX < r.left + r.width * 0.3 ? i - 1 : i + 1);
   });
+  Snd.needle(); setTimeout(() => story && Snd.crackleStart(), 250);
   go(0);
 }
 function countUp(el, to, ms = 1600) {
@@ -276,7 +350,7 @@ async function renderLiner(opts = {}) {
 
   const scenes = [
     { dur: 3000, html: `<div class="pressing">${vinylHTML(t1.image_lg || t1.image, seed, "spin")}<div class="p-kicker">Pressing your ${esc(label)} record</div></div>` },
-    { html: `<div class="cover-reveal"><div class="sl">${vinylHTML(t1.image_lg || t1.image, seed, "spin")}${cover}</div>
+    { sound: "reveal", seed, html: `<div class="cover-reveal"><div class="sl">${vinylHTML(t1.image_lg || t1.image, seed, "spin")}${cover}</div>
         <div><div class="p-kicker">${esc(label)} · a record by ${esc(userName())}</div><h2 class="big">${esc(title)}</h2>
         <div class="say">${fmt(c.streams)} streams across ${fmt(c.tracks)} songs and ${fmt(c.artists)} artists. Let's play it from the top.</div></div></div>` },
     { html: `<div class="p-kicker">Total runtime</div><div class="counter"><span id="cnt">0</span><small>minutes</small></div>
@@ -393,6 +467,7 @@ async function h2hPick(i) {
   H.pair.forEach((p, k) => { countUp($(`[data-n="${k}"]`), p.plays, 900); setTimeout(() => ($(`[data-m="${k}"]`).style.width = (p.plays / mx) * 100 + "%"), 30); });
   $$(".duel").forEach((el, k) => el.classList.add(k === winner ? "win" : "lose"));
   H.total++;
+  ok ? Snd.win() : Snd.miss();
   if (ok) { H.streak++; H.right++; if (H.streak > H.best) { H.best = H.streak; localStorage.setItem("h2hBest", H.best); } }
   else H.lives--;
   const pool = ok ? WIN : MISS;
@@ -472,6 +547,7 @@ function tmLock() {
   const spanDays = (T.max - T.min) / 86400;
   const pts = Math.round(1000 * Math.exp(-days / Math.max(30, spanDays * 0.15)));
   T.score += pts;
+  Snd.chime(pts / 1000);
   T.results.push({ r, days, pts });
   tmDraw();
   countUp($("#tmscore"), T.score, 700);
@@ -551,6 +627,7 @@ async function renderCard() {
   const p = await api(`/api/play/profile?${rangeQS(P.range)}`);
   if (p.empty) { STAGE().innerHTML = `<div class="p-empty">No listening in this period. ${rangeChips()}</div>`; return; }
   const label = rangeLabel(P.range), svg = cardSVG(p, label);
+  setTimeout(() => Snd.reveal(p.name), 150);
   downloads.card = [svg, 1500, 2100, `encore-listener-card-${label}.png`.replace(/\s+/g, "-")];
   const rows = AXES.filter(([k]) => p.axes[k] != null).sort((a, b) => p.axes[b[0]] - p.axes[a[0]]);
   STAGE().innerHTML = `<div class="lc-wrap"><div class="lc" id="lc">${svg}<div class="holo"></div><div class="glare"></div></div>
@@ -666,7 +743,7 @@ async function renderSingle(opts = {}) {
   const hourBars = w.hours.map((v) => `<i style="height:${Math.max(2, (v / Math.max(...w.hours)) * 100)}%"></i>`).join("");
   const scenes = [
     { dur: 3200, html: `<div class="pressing">${vinylHTML(A.image_lg || A.image, seed, "spin seven")}<div class="p-kicker">${esc(w.label)} · pressing at 45 RPM</div></div>` },
-    { html: `<div class="track-one">${vinylHTML(A.image_lg || A.image, A.track_name, "spin")}<div><div class="p-kicker">Side A</div><h2 class="big">${esc(A.track_name)}</h2>
+    { sound: "reveal", seed, html: `<div class="track-one">${vinylHTML(A.image_lg || A.image, A.track_name, "spin")}<div><div class="p-kicker">Side A</div><h2 class="big">${esc(A.track_name)}</h2>
       <div class="say">by <b>${esc(A.artist_name)}</b>. Played <b>${fmt(A.plays)} time${A.plays === 1 ? "" : "s"}</b> today, ${fmtHours(A.ms)} in all.
       ${w.first.track_name === A.track_name ? ` It opened your day at <b>${clockTime(w.first.ts)}</b>.` : ` First up today was <b>${esc(w.first.track_name)}</b> at ${clockTime(w.first.ts)}.`}</div></div></div>` },
   ];
@@ -706,7 +783,7 @@ async function renderEP(opts = {}) {
   const week = Array.from({ length: 7 }, (_, i) => { const d = new Date(start); d.setDate(d.getDate() + i); const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; return { k, ms: (w.days.find((x) => x.d === k) || {}).ms || 0 }; });
   const mx = Math.max(1, ...week.map((x) => x.ms)), bestDay = week.reduce((x, y) => (y.ms > x.ms ? y : x));
   const scenes = [
-    { html: `<div class="cover-reveal"><div class="sl">${vinylHTML(w.a_side.image_lg || w.a_side.image, seed, "spin")}${cover}</div>
+    { sound: "reveal", seed, html: `<div class="cover-reveal"><div class="sl">${vinylHTML(w.a_side.image_lg || w.a_side.image, seed, "spin")}${cover}</div>
       <div><div class="p-kicker">This week's EP · ${esc(w.label)}</div><h2 class="big">${esc(title)}</h2><div class="say">Five tracks, pressed from ${fmt(w.plays)} streams.</div></div></div>` },
     { html: `<div class="p-kicker">Runtime</div><div class="counter"><span id="cnt">0</span><small>minutes</small></div>
       <div class="say" style="margin-top:12px">${vs != null ? `${vs >= 0 ? `<b>${vs}% more</b>` : `<b>${-vs}% less</b>`} than last week. ` : ""}Your heaviest day was <b>${dayName(bestDay.k)}</b> with ${fmtMin(bestDay.ms)} minutes.</div>
@@ -860,6 +937,7 @@ async function renderDuet(opts = {}) {
   }
   const myAll = (await api("/api/top?kind=artists&limit=200&range=all")).items.map((a) => a.artist_name);
   const c = compare(me, them, myAll), svg = splitSVG(me, them, c);
+  setTimeout(() => Snd.reveal(them.n + me.n), 150);
   downloads.duet = [svg, 1200, 1200, `encore-split-single-${trunc(them.n, 20).replace(/\W+/g, "-")}.png`];
   localStorage.removeItem("encorePendingDuet");
   STAGE().innerHTML = `<div class="lc-wrap duet-result"><div class="duet-svg">${svg}</div>
@@ -881,6 +959,10 @@ async function renderDuet(opts = {}) {
 /* ── wiring ── */
 $("#playBtn").onclick = () => openPlay();
 $("#pClose").onclick = closePlay;
+const sndBtn = $("#pSound");
+const paintSnd = () => { sndBtn.textContent = Snd.on ? "♪ Sound on" : "♪ Sound off"; sndBtn.classList.toggle("off", !Snd.on); };
+sndBtn.onclick = () => { Snd.toggle(); paintSnd(); };
+paintSnd();
 $("#pBack").onclick = () => show("hub");
 PLAY.addEventListener("click", (e) => {
   const g = e.target.closest("[data-game]");
