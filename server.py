@@ -453,8 +453,41 @@ def parse_apple(files):
     return out
 
 
+BACKUP_SRC = {"export": "ext", "api": "api", "lb": "lb"}
+
+
+def api_backup(q):
+    """Every stored play in encore's portable backup format (also read by the friends version)."""
+    rows = db().execute("""SELECT ts, track_id, track_name, artist_name, album_name, ms_played, skipped, shuffle, platform, source
+        FROM plays WHERE source != 'demo' ORDER BY ts""").fetchall()
+    return {"encore_backup": 1, "exported_at": int(time.time()),
+            "plays": [[r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], BACKUP_SRC.get(r[9], "ext")] for r in rows]}
+
+
+def import_backup(obj):
+    back = {v: k for k, v in BACKUP_SRC.items()}
+    totals = {"added": 0, "merged": 0, "dup": 0, "files": 1}
+    with write_lock:
+        c = db()
+        for p in obj.get("plays") or []:
+            if not isinstance(p, list) or len(p) < 10 or not isinstance(p[0], (int, float)) or not p[2] or not p[3]:
+                continue
+            totals[insert_play(c, {"ts": int(p[0]), "track_id": p[1] or None, "track_name": str(p[2])[:300], "artist_name": str(p[3])[:300],
+                                   "album_name": p[4], "ms_played": int(p[5] or 0), "skipped": p[6], "shuffle": p[7], "platform": p[8],
+                                   "source": back.get(p[9], "export")})] += 1
+        c.commit()
+    return totals
+
+
 def import_bytes(name, blob):
-    """Import a Spotify or Apple Music export (.zip, .json or .csv). Returns counts."""
+    """Import a Spotify or Apple Music export (.zip, .json or .csv), or an encore backup. Returns counts."""
+    if blob[:1] == b"{":
+        try:
+            obj = json.loads(blob.decode("utf-8-sig"))
+            if isinstance(obj, dict) and obj.get("encore_backup"):
+                return import_backup(obj)
+        except ValueError:
+            pass
     files = _collect(blob, name)
     totals = {"added": 0, "merged": 0, "dup": 0, "files": 0}
     apple = [(f, d) for f, d in files if APPLE_CSV.search(f) or f.endswith("Library Tracks.json")]
@@ -1376,6 +1409,14 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
         try:
+            if u.path == "/api/backup":
+                body = json.dumps(api_backup(q)).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Disposition", 'attachment; filename="encore-backup-%s.json"' % date.today().isoformat())
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return self.wfile.write(body)
             if u.path in ROUTES:
                 return self.send(200, ROUTES[u.path](q))
             if u.path == "/login":
