@@ -1,0 +1,45 @@
+# Sharing encore with a friend
+
+Send them this link: **https://fynn231.github.io/encore/**
+
+That's it for the basics. Everything runs in their browser and their data stays on their device. Here's what to tell them, depending on how much they want.
+
+## 1. Get the app (optional, 10 seconds)
+
+- **iPhone**: open the link in Safari → Share → **Add to Home Screen**
+- **Android**: browser menu → **Install app**
+- **Computer**: the install icon in Chrome/Edge's address bar, or Safari → File → **Add to Dock**
+
+(Or tap **Install encore** on the welcome screen.)
+
+## 2. Get their whole history (recommended)
+
+- **Spotify users**: go to spotify.com/account/privacy, tick **Extended streaming history**, and confirm the email. Spotify emails a download link within a few weeks (up to 30 days). Drop `my_spotify_data.zip` into encore, no need to unzip it.
+- **Apple Music users**: go to privacy.apple.com → request a copy of your data → **Apple Media Services information**. Drop the zip into encore as-is.
+
+While they wait, **Try the demo** on the welcome screen shows what it'll look like.
+
+## 3. Keep it updating (optional, free, no limit)
+
+1. Make a free account at **listenbrainz.org**.
+2. In ListenBrainz's settings: **Connect services → Spotify** → turn on listening history.
+3. In encore: type their ListenBrainz username on the welcome screen, or *menu → Connect ListenBrainz*.
+
+ListenBrainz records every play around the clock; encore picks them up whenever it's opened. Heads-up: ListenBrainz profiles are public.
+
+## 4. Direct Spotify connect (invite only, max 5 people)
+
+Only for people you add yourself. Spotify caps unapproved apps at 5 users, so save these for the friends who'll use it most.
+
+1. Spotify developer dashboard → **encore** app → **User Management** → add their name and **the email on their Spotify account**.
+2. They tap **Connect Spotify** in encore.
+
+They get Spotify's own top artists and tracks straight away, plus recent plays each time they open encore. Anyone not on the list gets a clear "not on the invite list" message.
+
+## Moving data between devices
+
+*Menu → Back up my data* saves a file. Importing it into encore on another device (or the Mac version) brings everything along without duplicates.
+
+## Comparing taste
+
+*Play → Split Single* → **Share link**. When a friend opens it with their own listening loaded, they get a two-sided record of how in sync you are. The link only holds your name, top artists, top songs and listener traits.
