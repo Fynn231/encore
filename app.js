@@ -494,6 +494,10 @@ function renderSync(st) {
   else if (!st.connected) { el.className = "sync"; lab.textContent = "Not connected"; }
   else if (ls && ls.error) { el.className = "sync err"; lab.textContent = "Sync issue"; el.title = ls.error; }
   else { el.className = "sync live"; lab.textContent = ls ? `Live · synced ${ago(ls.at)}` : "Live · syncing…"; el.title = `Pulls new plays from Spotify every ${st.poll_seconds / 60} min`; }
+  if (!st.local) {
+    const lbi = $("#menu [data-act=lb]");
+    if (lbi) { lbi.textContent = st.lb_user ? `Disconnect ListenBrainz (${st.lb_user})` : "Connect ListenBrainz (fills gaps when your Mac is off)…"; lbi.classList.toggle("danger", !!st.lb_user); }
+  }
   const av = $("#avatarBtn"), u = st.user;
   av.style.backgroundImage = u && u.image ? `url('${u.image}')` : "";
   av.textContent = u && !u.image ? initials(u.name) : "";
@@ -591,8 +595,11 @@ async function connectListenBrainz(user, errEl) {
   if (errEl) errEl.textContent = "";
   toast("Checking ListenBrainz…", 4000);
   try {
-    const r = await api(`/api/local/lb/connect?user=${encodeURIComponent(user || "")}`);
-    toast(r.count ? `Connected ${r.user}: added ${fmt(r.added)} plays from ListenBrainz.`
+    const r = MODE === "server"
+      ? await api("/api/lb/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user }) })
+      : await api(`/api/local/lb/connect?user=${encodeURIComponent(user || "")}`);
+    toast(r.background ? `Connected ${r.user}. Downloading ${fmt(r.count)} ListenBrainz plays in the background; they'll appear as they arrive.`
+      : r.count ? `Connected ${r.user}: added ${fmt(r.added)} plays from ListenBrainz.`
       : `Connected ${r.user}. ListenBrainz has no plays yet; make sure Spotify is connected in its settings, then check back in a few minutes.`, 9000);
     $("#setup").hidden = true;
     await pollStatus(); loadAll();
@@ -776,7 +783,7 @@ document.addEventListener("click", (e) => {
     if (a === "install") installHelp();
     if (a === "backup") backupData();
     if (a === "lb") {
-      if (S.status && S.status.lb_user) { if (confirm("Disconnect ListenBrainz? Plays already saved stay on this device.")) api("/api/local/lb/disconnect", { method: "POST" }).then(() => pollStatus()); }
+      if (S.status && S.status.lb_user) { if (confirm("Disconnect ListenBrainz? Plays already saved stay on this device.")) api(MODE === "server" ? "/api/lb/disconnect" : "/api/local/lb/disconnect", { method: "POST" }).then(() => pollStatus()); }
       else { const u = prompt("Your ListenBrainz username:"); if (u) connectListenBrainz(u); }
     }
     if (a === "spconnect") {
