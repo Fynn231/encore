@@ -618,6 +618,20 @@ const Local = (() => {
   }
   async function importFile(file) {
     const buf = await file.arrayBuffer(), u8 = new Uint8Array(buf);
+    if (u8[0] === 0x7b) {   // "{": maybe an encore backup
+      let obj = null;
+      try { obj = JSON.parse(new TextDecoder().decode(u8)); } catch {}
+      if (obj && obj.encore_backup && Array.isArray(obj.plays)) {
+        const rows = obj.plays.filter((p) => Array.isArray(p) && typeof p[0] === "number" && p[2] && p[3])
+          .map((p) => ({ ts: Math.floor(p[0]), tid: typeof p[1] === "string" ? p[1] : null, t: String(p[2]).slice(0, 300), a: String(p[3]).slice(0, 300),
+            al: p[4] || null, ms: +p[5] || 0, sk: p[6] == null ? null : +p[6], sh: p[7] == null ? null : +p[7], pl: p[8] || null,
+            src: ["ext", "api", "lb", "basic", "apple"].includes(p[9]) ? p[9] : "ext" }));
+        if (plays.some((p) => p.src === "demo")) plays = plays.filter((p) => p.src !== "demo");
+        const r = merge(rows);
+        await save();
+        return { added: r.added, merged: 0, dup: r.dup, files: 1 };
+      }
+    }
     const files = u8[0] === 0x50 && u8[1] === 0x4b ? await unzip(buf) : [{ name: file.name, text: new TextDecoder().decode(u8) }];
     const totals = { added: 0, merged: 0, dup: 0, files: 0 };
     let incoming = [];
@@ -919,6 +933,7 @@ const Local = (() => {
     const u = new URL(path, location.href), route = u.pathname.replace(/^.*\/api\//, ""), q = Object.fromEntries(u.searchParams);
     if (route === "import") return importFile(opts.body);
     if (route === "local/demo") { await loadDemo(); return { ok: true }; }
+    if (route === "backup") return { encore_backup: 1, exported_at: now(), plays: plays.filter((p) => p.src !== "demo").map(pack) };
     if (route === "local/wipe") { await wipe(); return { ok: true }; }
     if (route === "local/spotify/login") return { url: await loginUrl() };
     if (route === "local/spotify/disconnect") { setTok(null); localStorage.removeItem("encoreSpUser"); localStorage.removeItem("encoreLastSync"); spUser = null; return { ok: true }; }

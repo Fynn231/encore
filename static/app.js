@@ -599,6 +599,17 @@ async function connectListenBrainz(user, errEl) {
   } catch (e) { if (errEl) errEl.textContent = e.message; else toast(e.message, 7000); }
 }
 
+/* ── backup: a file you can import into encore anywhere (another browser, your phone, the Mac version) ── */
+async function backupData() {
+  const b = await api("/api/backup");
+  if (!b.plays || !b.plays.length) return toast("Nothing to back up yet.");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(b)], { type: "application/json" }));
+  a.download = `encore-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  toast(`Saved ${fmt(b.plays.length)} plays. Import the file into encore on any device to bring them along.`, 7000);
+}
+
 /* ── install as an app ── */
 let installEvt = null;
 const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -763,6 +774,7 @@ document.addEventListener("click", (e) => {
     $("#menu").hidden = true;
     const a = act.dataset.act;
     if (a === "install") installHelp();
+    if (a === "backup") backupData();
     if (a === "lb") {
       if (S.status && S.status.lb_user) { if (confirm("Disconnect ListenBrainz? Plays already saved stay on this device.")) api("/api/local/lb/disconnect", { method: "POST" }).then(() => pollStatus()); }
       else { const u = prompt("Your ListenBrainz username:"); if (u) connectListenBrainz(u); }
@@ -808,7 +820,7 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   MODE = await detectMode();
   if (MODE === "local") {
     document.body.classList.add("local");
-    $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button>
+    $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button><button data-act="backup">Back up my data…</button>
       <button data-act="demo">Load demo data</button><button data-act="wipe" class="danger">Delete my data from this device</button>`;
     if ("serviceWorker" in navigator) {
       // when an updated version takes over, reload once so old and new files never mix (skipped on a first-ever visit)
