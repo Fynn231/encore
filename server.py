@@ -282,7 +282,7 @@ def insert_play(c, p):
     - export rows: a dup only if a near-identical export row exists (re-importing the same file);
       if a live API row of the same track is within 3 minutes, the export row replaces it, since
       exports carry the real ms_played, skip, shuffle and device info."""
-    if p["source"] == "api":
+    if p["source"] in ("api", "lb"):
         # Spotify gives every play an exact timestamp that stays the same on every fetch, so only an
         # (almost) identical timestamp is the same play. A wider window drops songs played on loop.
         if _match(c, p, 5, 5, ""):
@@ -305,7 +305,7 @@ def insert_play(c, p):
                     (p["ts"], p["track_id"], p.get("album_name"), p["ms_played"], p.get("skipped"), p.get("shuffle"),
                      p.get("reason_start"), p.get("reason_end"), p.get("platform"), p.get("country"), p.get("offline"), basic["id"]))
                 return "merged"
-        row = _match(c, p, 180, 180, "AND source='api'")
+        row = _match(c, p, 180, 180, "AND source IN ('api','lb')")
         if row:
             c.execute(
                 """UPDATE plays SET ts=?, ms_played=?, skipped=?, shuffle=?, reason_start=?, reason_end=?,
@@ -604,9 +604,13 @@ def run_enrichment():
 
 
 def worker():
-    last_poll = 0
+    last_poll = last_lb = 0
     while True:
         try:
+            if not DEMO and (read_json(CONFIG_PATH, {}) or {}).get("listenbrainz_user") and (
+                    time.time() - last_lb >= 600 or meta_get("lb_backfill")) and time.time() - last_lb >= 30:
+                last_lb = time.time()
+                sync_lb()
             if not DEMO and sp.connected() and sp.client_id:
                 if time.time() - last_poll >= POLL_SECONDS or sync_now.is_set():
                     sync_now.clear()
@@ -1004,7 +1008,9 @@ def api_status(q):
                 meta_set("user", user)
             except Exception:
                 pass
-    return {"demo": DEMO, "configured": bool(sp.client_id) or DEMO, "connected": sp.connected() or DEMO, "user": user or ({"name": "Demo listener"} if DEMO else None),
+    lb_plays = c.execute("SELECT COUNT(*) FROM plays WHERE source='lb'").fetchone()[0]
+    return {"lb_user": (read_json(CONFIG_PATH, {}) or {}).get("listenbrainz_user"), "lb_sync": meta_get("lb_sync"), "lb_plays": lb_plays,
+            "lb_backfilling": bool(meta_get("lb_backfill")), "demo": DEMO, "configured": bool(sp.client_id) or DEMO, "connected": sp.connected() or DEMO, "user": user or ({"name": "Demo listener"} if DEMO else None),
             "redirect_uri": REDIRECT_URI, "counts": counts, "last_sync": meta_get("last_sync"), "last_import": meta_get("last_import"),
             "poll_seconds": POLL_SECONDS}
 
@@ -1295,6 +1301,133 @@ def api_play_onthisday(q):
     return {"date": d.isoformat(), "years": out}
 
 
+# ── ListenBrainz: fills gaps from times this Mac was off (ListenBrainz records plays around the clock) ──
+# ListenBrainz copies Spotify's exact "played at" time, so its listens line up to the second with Spotify-synced
+# plays and exports, and the same-play check keeps everything counted once.
+LB_API = "https://api.listenbrainz.org/1/"
+
+
+class LBError(Exception):
+    pass
+
+
+def lb_get(path):
+    for attempt in range(6):
+        try:
+            req = urllib.request.Request(LB_API + path, headers={"User-Agent": "encore (personal listening dashboard)"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                body = r.read()
+                if int(r.headers.get("X-RateLimit-Remaining", 99)) <= 1:
+                    time.sleep(int(r.headers.get("X-RateLimit-Reset-In", 10)) + 1)
+                try:
+                    return json.loads(body)
+                except ValueError:
+                    pass   # e.g. an anti-bot check page: back off and retry
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise LBError("not found")
+            if e.code not in (429,) and e.code < 500:
+                raise LBError("ListenBrainz error %d" % e.code)
+        except (urllib.error.URLError, OSError):
+            pass
+        time.sleep(min(60, 1.5 * 2 ** attempt))
+    raise LBError("Couldn't reach ListenBrainz; will try again later.")
+
+
+def lb_to_play(l):
+    m = l.get("track_metadata") or {}
+    ai = m.get("additional_info") or {}
+    sid = re.search(r"open\.spotify\.com/track/([0-9A-Za-z]{22})", str(ai.get("spotify_id") or ai.get("origin_url") or ""))
+    ms = int(ai.get("duration_ms") or 0) or int(float(ai.get("duration") or 0) * 1000) or 180000
+    names = ai.get("artist_names") or []
+    return {"ts": int(l["listened_at"]), "track_id": sid.group(1) if sid else None, "track_name": m.get("track_name") or "Unknown",
+            "artist_name": (names[0] if names else None) or m.get("artist_name") or "Unknown", "album_name": m.get("release_name"),
+            "ms_played": ms, "source": "lb"}
+
+
+def lb_pages(user, stop_at, max_ts, on_saved=None):
+    """Walk listens newest-first (max_ts only: the API refuses max_ts and min_ts together), keep those newer than
+    stop_at, saving every 10,000. Stops at an empty page, known plays, or the account's oldest listen."""
+    newest, buf, added = 0, [], 0
+
+    def flush():
+        nonlocal buf, added
+        if buf:
+            with write_lock:
+                c = db()
+                for p in buf:
+                    added += insert_play(c, p) == "added"
+                c.commit()
+        buf = []
+
+    for _ in range(2000):
+        qs = "count=1000" + ("&max_ts=%d" % max_ts if max_ts else "")
+        payload = (lb_get("user/%s/listens?%s" % (urllib.parse.quote(user), qs)) or {}).get("payload") or {}
+        listens = payload.get("listens") or []
+        fresh = [l for l in listens if l["listened_at"] > stop_at]
+        if fresh and not newest:
+            newest = fresh[0]["listened_at"]
+        buf += [lb_to_play(l) for l in fresh]
+        if listens:
+            max_ts = listens[-1]["listened_at"]
+        oldest = payload.get("oldest_listen_ts")
+        done = not listens or max_ts <= stop_at or (oldest is not None and max_ts <= oldest)
+        if done or len(buf) >= 10000:
+            flush()
+            if on_saved:
+                on_saved(max_ts, newest, done)
+        if done:
+            return newest, added
+    flush()
+    return newest, added
+
+
+def sync_lb(full=False):
+    user = (read_json(CONFIG_PATH, {}) or {}).get("listenbrainz_user")
+    if not user:
+        return 0
+    added = 0
+    try:
+        if full:
+            meta_set("lb_last", 0)
+            meta_set("lb_backfill", int(time.time()) + 60)
+        last = meta_get("lb_last", 0) or 0
+        if last:
+            newest, n = lb_pages(user, last, None)
+            added += n
+            if newest:
+                meta_set("lb_last", newest)
+        cursor = meta_get("lb_backfill")
+        if cursor:
+            def saved(oldest, newest, done):
+                if newest and not meta_get("lb_last"):
+                    meta_set("lb_last", newest)
+                meta_set("lb_backfill", None if done else oldest)
+            _, n = lb_pages(user, 0, cursor, saved)
+            added += n
+        meta_set("lb_sync", {"at": int(time.time()), "added": added, "error": None})
+    except LBError as e:
+        meta_set("lb_sync", {"at": int(time.time()), "added": added, "error": str(e)})
+    return added
+
+
+def lb_connect(user):
+    user = re.sub(r"/.*$", "", re.sub(r"^.*listenbrainz\.org/user/", "", str(user or "").strip()))
+    if not re.match(r"^[\w.\-]{1,64}$", user):
+        raise ValueError("That doesn't look like a ListenBrainz username.")
+    try:
+        count = ((lb_get("user/%s/listen-count" % urllib.parse.quote(user)) or {}).get("payload") or {}).get("count", 0)
+    except LBError as e:
+        raise ValueError("There's no ListenBrainz user called “%s”." % user if str(e) == "not found" else str(e))
+    cfg = read_json(CONFIG_PATH, {}) or {}
+    cfg["listenbrainz_user"] = user
+    write_json(CONFIG_PATH, cfg)
+    meta_set("lb_last", 0)
+    meta_set("lb_backfill", int(time.time()) + 60)   # the worker downloads the full history in the background
+    sync_now.set()
+    return {"ok": True, "user": user, "count": count, "added": 0, "background": True}
+
+
 # ───────────────────────────── demo data ─────────────────────────────
 
 DEMO_ARTISTS = [
@@ -1462,6 +1595,18 @@ class Handler(BaseHTTPRequestHandler):
                 res = import_bytes(name, body)
                 sync_now.set()
                 return self.send(200, res)
+            if u.path == "/api/lb/connect":
+                try:
+                    return self.send(200, lb_connect(json.loads(body or b"{}").get("user")))
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
+            if u.path == "/api/lb/disconnect":
+                cfg = read_json(CONFIG_PATH, {}) or {}
+                cfg.pop("listenbrainz_user", None)
+                write_json(CONFIG_PATH, cfg)
+                for k in ("lb_last", "lb_backfill", "lb_sync"):
+                    meta_set(k, None)
+                return self.send(200, {"ok": True})
             if u.path == "/api/sync":
                 sync_now.set()
                 return self.send(200, {"ok": True})
