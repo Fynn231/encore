@@ -214,7 +214,7 @@ function show(view, opts) {
   P.view = view;
   $("#pBack").hidden = view === "hub";
   STAGE().scrollTop = 0;
-  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet })[view](opts);
+  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet, ug: renderUG })[view](opts);
 }
 
 /* ── hub ── */
@@ -225,6 +225,7 @@ const GAMES = [
   { id: "h2h", title: "Head to Head", sub: "Two songs, one crossfader. Which got more of your ears?" },
   { id: "tm", title: "Time Machine", sub: "Drop the needle on the day you first heard it." },
   { id: "card", title: "Listener Card", sub: "Your collectible card: archetype, rarity, signature move." },
+  { id: "ug", title: "Underground Index", sub: "How deep do your crates go? Your favourites, measured against everyone else's." },
   { id: "duet", title: "Split Single", sub: "Send a friend your listening code. See how your taste lines up." },
 ];
 function renderHub() {
@@ -956,6 +957,127 @@ async function renderDuet(opts = {}) {
   };
 }
 
+/* ── Underground Index: how mainstream your favourite artists are, by listener counts on ListenBrainz ──
+   Artists are identified on MusicBrainz by their most-played song (names alone are ambiguous), then one
+   ListenBrainz request gets listener counts for all of them. Only artist and song names are sent; results are cached. */
+// Tiers fit ListenBrainz's scale (Radiohead ≈ 460k listeners, Rick Astley ≈ 88k, a chart rapper ≈ 15k)
+const UG_TIERS = [["Underground", 500], ["Emerging", 3000], ["Established", 10000], ["Mainstream", Infinity]];
+const ugTier = (u) => UG_TIERS.find(([, max]) => u < max)[0];
+const ugScore = (u) => Math.max(0, Math.min(1, 1 - Math.log10(u + 1) / Math.log10(500000)));
+const ugLabel = (i) => i >= 70 ? ["Deep Digger", "You live in the corners of the record store most people never reach."]
+  : i >= 50 ? ["Crate Digger", "More dusty finds than chart hits, and you like it that way."]
+  : i >= 30 ? ["Balanced Ear", "A healthy mix of the songs everyone knows and the ones nobody does."]
+  : i >= 15 ? ["Chart Friendly", "You know what's good, and so does everybody else."]
+  : ["Main Stage", "Your favourites fill stadiums."];
+const ugCache = (k) => JSON.parse(localStorage.getItem(k) || "{}");
+const qEsc = (s) => String(s).replace(/["\\]/g, " ");
+async function mbFind(artist, song) {   // MusicBrainz allows about one request a second
+  const ask = async (q, kind) => {
+    for (let i = 0; i < 3; i++) {
+      const r = await fetch(`https://musicbrainz.org/ws/2/${kind}/?` + new URLSearchParams({ query: q, fmt: "json", limit: 5 }));
+      if (r.status === 503 || r.status === 429) { await sleep(2500); continue; }
+      return r.ok ? r.json() : null;
+    }
+    return null;
+  };
+  const same = (a, b) => a.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "") === b.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  if (song) {
+    const d = await ask(`recording:"${qEsc(song)}" AND artist:"${qEsc(artist)}"`, "recording");
+    for (const rec of (d && d.recordings) || []) {
+      const ac = (rec["artist-credit"] || []).find((c) => c.artist && same(c.artist.name, artist));
+      if (ac && (rec.score || 0) >= 85) return ac.artist.id;
+    }
+    await sleep(1100);
+  }
+  const d = await ask(`artist:"${qEsc(artist)}"`, "artist");
+  const hit = ((d && d.artists) || []).find((a) => (a.score || 0) >= 95 && same(a.name, artist));
+  return hit ? hit.id : null;
+}
+async function ugData(range, onProgress) {
+  const st = S.status || {};
+  const [ar, tr] = await Promise.all([api(`/api/top?kind=artists&limit=30&${rangeQS(range)}`), api(`/api/top?kind=tracks&limit=200&${rangeQS(range)}`)]);
+  const artists = ar.items.filter((a) => a.plays > 0 && a.artist_name !== "Unknown" && a.artist_name !== "Unknown artist");
+  if (st.demo) {   // demo artists are made up: give them stable pretend listener counts instead of searching
+    artists.forEach((a) => { a.users = Math.round(Math.pow(10, 1 + (hashHue(a.artist_name) % 50) / 10)); a.found = true; });
+    return artists;
+  }
+  const mb = ugCache("encoreMB"), pop = ugCache("encorePop");
+  const topSong = new Map();
+  for (const t of tr.items) if (!topSong.has(t.artist_name)) topSong.set(t.artist_name, t.track_name);
+  const todo = artists.filter((a) => !(a.artist_name in mb));
+  for (const [i, a] of todo.entries()) {
+    onProgress && onProgress(i + 1, todo.length);
+    try { mb[a.artist_name] = await mbFind(a.artist_name, topSong.get(a.artist_name)); } catch { break; }
+    localStorage.setItem("encoreMB", JSON.stringify(mb));
+    await sleep(1100);
+  }
+  const ids = [...new Set(artists.map((a) => mb[a.artist_name]).filter(Boolean))];
+  const stale = ids.filter((id) => !pop[id] || Date.now() - pop[id][1] > 30 * 864e5);
+  if (stale.length) {
+    try {
+      const r = await fetch("https://api.listenbrainz.org/1/popularity/artist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ artist_mbids: stale }) });
+      if (r.ok) for (const x of await r.json()) pop[x.artist_mbid] = [x.total_user_count || 0, Date.now()];
+      localStorage.setItem("encorePop", JSON.stringify(pop));
+    } catch {}
+  }
+  for (const a of artists) { const id = mb[a.artist_name]; a.found = !!(id && pop[id]); a.users = a.found ? pop[id][0] : null; }
+  return artists;
+}
+function ugCompute(artists) {
+  let w = 0, s = 0;
+  const tiers = Object.fromEntries(UG_TIERS.map(([n]) => [n, 0]));
+  for (const a of artists) {
+    // artists MusicBrainz doesn't know at all are almost always very small, so they count as deep underground
+    const u = a.found ? a.users : 0;
+    w += a.plays; s += a.plays * ugScore(u); tiers[ugTier(u)] += a.plays;
+  }
+  const index = w ? Math.round((s / w) * 100) : 0;
+  const known = artists.filter((a) => a.found).sort((x, y) => x.users - y.users);
+  return { index, tiers: Object.entries(tiers).map(([n, p]) => [n, w ? p / w : 0]), deepest: known[0], biggest: known[known.length - 1],
+    unknown: artists.filter((a) => !a.found).length, known };
+}
+function ugSVG(c, label) {
+  const [name, line] = ugLabel(c.index), p = pal("ug" + c.index), cols = ["#f2e8d5", "#c9b48f", "#8a7a63", "#4d443a"];
+  let x = 60;
+  const bar = c.tiers.map(([n, f], i) => { const wdt = Math.max(0, f * 480); const r = `<rect x="${x}" y="430" width="${wdt}" height="26" fill="${cols[i]}"/>`; x += wdt; return r; }).join("");
+  const needle = -90 + (c.index / 100) * 180;   // left = main stage, right = deep cuts
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
+    <rect width="600" height="600" fill="#12100e"/><rect width="600" height="600" fill="${p.b}" opacity=".35"/>
+    <text x="60" y="76" font-family="${SANS}" font-size="13" font-weight="800" letter-spacing="3.5" fill="#f2e8d5" opacity=".7">UNDERGROUND INDEX · ${esc(label.toUpperCase())}</text>
+    <path d="M150,330 A150,150 0 0 1 450,330" fill="none" stroke="#f2e8d5" stroke-opacity=".15" stroke-width="22" stroke-linecap="round"/>
+    <path d="M150,330 A150,150 0 0 1 450,330" fill="none" stroke="${p.a}" stroke-width="22" stroke-linecap="round" stroke-dasharray="${(c.index / 100) * 471} 999"/>
+    <circle cx="${300 + 150 * Math.sin(needle * Math.PI / 180)}" cy="${330 - 150 * Math.cos(needle * Math.PI / 180)}" r="17" fill="#f2e8d5" stroke="#12100e" stroke-width="5"/>
+    <text x="300" y="318" text-anchor="middle" font-family="${SERIF}" font-size="84" fill="#f2e8d5">${c.index}</text>
+    <text x="300" y="380" text-anchor="middle" font-family="${SERIF}" font-style="italic" font-size="30" fill="#f2e8d5">${esc(name)}</text>
+    <text x="150" y="356" text-anchor="middle" font-family="${SANS}" font-size="11" fill="#f2e8d5" opacity=".5">MAIN STAGE</text>
+    <text x="450" y="356" text-anchor="middle" font-family="${SANS}" font-size="11" fill="#f2e8d5" opacity=".5">DEEP CUTS</text>
+    ${bar}
+    ${c.tiers.map(([n, f], i) => `<text x="${60 + i * 125}" y="486" font-family="${SANS}" font-size="12" fill="#f2e8d5" opacity=".75"><tspan fill="${cols[i]}">■</tspan> ${n} ${Math.round(f * 100)}%</text>`).join("")}
+    ${c.deepest ? `<text x="60" y="534" font-family="${SERIF}" font-size="17" fill="#f2e8d5" opacity=".85">Deepest favourite: ${esc(trunc(c.deepest.artist_name, 28))} (${c.deepest.users < 5 ? "barely anyone else" : fmt(c.deepest.users) + " listeners"})</text>` : ""}
+    <text x="540" y="566" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="20" fill="#f2e8d5" opacity=".8">encore</text>
+  </svg>`;
+}
+async function renderUG() {
+  STAGE().innerHTML = loading("Measuring how deep your crates go…");
+  const label = rangeLabel(P.range);
+  let artists;
+  try {
+    artists = await ugData(P.range, (i, n) => { const el = $(".p-loading div:last-child"); if (el) el.textContent = `Looking up your artists on MusicBrainz… ${i} of ${n} (only the first time)`; });
+  } catch (e) { STAGE().innerHTML = `<div class="p-empty">Couldn't reach the music databases right now. Try again in a minute.</div>`; return; }
+  if (!artists.length) { STAGE().innerHTML = `<div class="p-empty">No listening in this period. ${rangeChips()}</div>`; return; }
+  const c = ugCompute(artists), [name, line] = ugLabel(c.index), svg = ugSVG(c, label);
+  downloads.ug = [svg, 1200, 1200, `encore-underground-index-${label}.png`.replace(/\s+/g, "-")];
+  setTimeout(() => Snd.reveal("ug" + c.index), 150);
+  STAGE().innerHTML = `<div class="lc-wrap"><div class="duet-svg">${svg}</div><div class="lc-info">
+    <div class="p-kicker">Underground Index · ${esc(label)}</div><h1>${c.index}<span style="font-size:.45em;opacity:.5"> / 100</span></h1>
+    <div class="say" style="color:rgba(242,232,213,.75);font-size:17px"><i class="serif">${esc(name)}.</i> ${esc(line)}</div>
+    <div class="ug-list">${artists.filter((a) => a.found).slice(0, 12).map((a) => `<div class="axis-row"><span title="${esc(a.artist_name)}">${esc(trunc(a.artist_name, 16))}</span><span class="b"><i style="width:${Math.max(3, ugScore(a.users) * 100)}%"></i></span><span>${a.users >= 1000 ? fmt(a.users / 1000) + "k" : fmt(a.users)}</span></div>`).join("")}</div>
+    <p class="sub2" style="font-size:12.5px;margin:6px 0 0;text-align:left">Your most-played artists. Longer bars are more underground; numbers are their listeners on ListenBrainz. ${c.unknown ? `${c.unknown} of your top artists aren't in MusicBrainz at all, which usually means very small, so they count as deep underground. ` : ""}Popularity is measured among ListenBrainz's listeners, who lean towards indie and rock, so rap and pop artists can look smaller there than they are.</p>
+    ${rangeChips()}
+    <div class="p-actions">${dlButton("ug", "Save card")}<button class="p-cta ghost" data-game="hub">Back to the crate</button></div>
+  </div></div>`;
+}
+
 /* ── wiring ── */
 $("#playBtn").onclick = () => openPlay();
 $("#pClose").onclick = closePlay;
@@ -968,7 +1090,7 @@ PLAY.addEventListener("click", (e) => {
   const g = e.target.closest("[data-game]");
   if (g) return show(g.dataset.game);
   const pr = e.target.closest("[data-prange]");
-  if (pr) { P.range = pr.dataset.prange; return show(P.view === "card" ? "card" : "hub"); }
+  if (pr) { P.range = pr.dataset.prange; return show(P.view === "card" || P.view === "ug" ? P.view : "hub"); }
   const dl = e.target.closest("[data-dl]");
   if (dl && downloads[dl.dataset.dl]) downloadSVG(...downloads[dl.dataset.dl]);
 });
