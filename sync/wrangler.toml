@@ -5,4 +5,4 @@ compatibility_date = "2026-11-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "encore-sync"
-database_id = "PASTE-THE-ID-FROM-wrangler-d1-create"
+database_id = "980c14df-96a1-4a2c-8c5f-68d529a9659d"
