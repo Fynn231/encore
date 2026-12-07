@@ -3,7 +3,7 @@
 Your listening history, all of it: stats, stories and games, in two versions that share the same code.
 
 - **Mac version**: runs on your Mac (`server.py`), syncs from Spotify every 2 minutes, and keeps everything in a local database. Open http://127.0.0.1:8888.
-- **Friends version**: https://fynn231.github.io/encore/. Runs entirely in each person's browser, and their data never leaves their device. It's installable like an app. See [SHARING.md](SHARING.md) for how to give it to friends.
+- **Friends version**: https://encore.fynn231.workers.dev. Runs entirely in each person's browser, and their data never leaves their device. It's installable like an app. See [SHARING.md](SHARING.md) for how to give it to friends.
 
 No dependencies: the Mac side is Python 3's standard library and the page is plain HTML/CSS/JS.
 
@@ -64,7 +64,7 @@ Optional, encrypted sync between your own devices, through a small relay you hos
 
 ## Publishing the friends version
 
-Commit, then `./publish.sh`. It pushes `static/` to the `gh-pages` branch, the site updates in about a minute, and installed copies refresh themselves on next open.
+Commit, then `./publish.sh` (needs `npx wrangler login`). It deploys `static/` to Cloudflare at its own address, so no other site shares its browser storage, and installed copies refresh themselves on next open. The old GitHub Pages address forwards there.
 
 ## Files
 

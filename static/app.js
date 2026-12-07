@@ -667,6 +667,20 @@ async function backupData() {
   toast(`Saved ${fmt(b.plays.length)} plays. Import the file into encore on any device to bring them along.`, 7000);
 }
 
+/* ── the old address: forward newcomers, and help anyone with data there move it ── */
+function movedNotice() {
+  if (location.hostname !== "fynn231.github.io") return;
+  const next = (window.ENCORE_CONFIG || {}).publicUrl;
+  if (S.status && !S.status.counts.plays) return location.replace(next + location.hash);
+  const el = document.createElement("section");
+  el.className = "card moved";
+  el.innerHTML = `<h2>encore has moved to a more private address</h2>
+    <p class="sub">Your data here doesn't move by itself. <b>1.</b> Back it up. <b>2.</b> Open the new encore and import that file. <b>3.</b> Come back and choose <i>Delete my data from this device</i> in the menu.</p>
+    <div class="off-btns"><button class="btn primary" data-moved="backup">1. Back up my data</button><a class="btn" href="${esc(next)}" target="_blank" rel="noopener">2. Open the new encore</a></div>`;
+  el.querySelector("[data-moved]").onclick = backupData;
+  $("#app").prepend(el);
+}
+
 /* ── install as an app ── */
 let installEvt = null;
 const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -901,6 +915,7 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   }
   await pollStatus();
   if (MODE === "local") Local.startSync();
+  movedNotice();
   await Promise.all([loadAll(), pollNow()]);
   setInterval(pollNow, 5000);
   setInterval(pollStatus, 20000);

@@ -1,6 +1,6 @@
 # Sharing encore with a friend
 
-Send them this link: **https://fynn231.github.io/encore/**
+Send them this link: **https://encore.fynn231.workers.dev**
 
 That's it for the basics. Everything runs in their browser and their data stays on their device. Here's what to tell them, depending on how much they want.
 
