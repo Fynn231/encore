@@ -123,7 +123,15 @@ if (typeof document !== "undefined") (() => {
   const PUBLIC = (window.ENCORE_CONFIG || {}).publicUrl || location.origin + location.pathname;
   const saved = () => JSON.parse(localStorage.getItem("encoreSync") || "null");
   const save = (s) => (s ? localStorage.setItem("encoreSync", JSON.stringify(s)) : localStorage.removeItem("encoreSync"));
-  let running = null, lastError = null, timer = null;
+  let running = null, lastError = null, timer = null, background = false;
+  // on the Mac version, hand the code to the local server so it keeps syncing with this page closed
+  async function tellMac(code) {
+    if (S.status && S.status.local) return;
+    try {
+      await api("/api/devsync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+      background = !!code && (await api("/api/devsync")).background;
+    } catch {}
+  }
 
   async function syncNow({ quiet = true } = {}) {
     const s = saved();
@@ -162,6 +170,7 @@ if (typeof document !== "undefined") (() => {
 
   function start(code) {
     save({ code, state: {} });
+    tellMac(code);
     close();
     toast("Sync is on. Syncing your listening…", 20000);
     syncNow({ quiet: false }).then(() => { if (S.status && S.status.counts.plays && $("#setup")) $("#setup").hidden = true; });
@@ -190,15 +199,15 @@ if (typeof document !== "undefined") (() => {
       el.querySelector("[data-s=join]").onclick = () => { const code = SyncCore.cleanCode($("#syncPaste").value); if (!code) return ($("#syncErr").textContent = "That doesn't look like a sync code. It's 26 letters and numbers."); start(code); };
       return;
     }
-    const el = dialog(`<h2>Device sync is on</h2><p class="sub">${lastError ? `<span style="color:var(--bad)">${esc(lastError)}</span>` : s.at ? `Last synced ${esc(ago(s.at))}.` : "Not synced yet."} Spotify logins aren't shared; connect Spotify on each device you want it on.</p>
+    const el = dialog(`<h2>Device sync is on</h2><p class="sub">${lastError ? `<span style="color:var(--bad)">${esc(lastError)}</span>` : s.at ? `Last synced ${esc(ago(s.at))}.` : "Not synced yet."} ${background ? "Your Mac also syncs every 10 minutes with this page closed. " : ""}Spotify logins aren't shared; connect Spotify on each device you want it on.</p>
       <div class="off-btns"><button class="btn primary" data-s="now">Sync now</button><button class="btn" data-s="code">Show my code</button></div>
       <div class="off-btns" style="margin-top:18px"><button class="btn" data-s="off">Turn off on this device</button><button class="btn" data-s="erase">Delete the synced copy</button></div>`);
     el.querySelector("[data-s=now]").onclick = () => { close(); syncNow({ quiet: false }); };
     el.querySelector("[data-s=code]").onclick = () => showCode(s.code);
-    el.querySelector("[data-s=off]").onclick = () => { if (!confirm("Stop syncing on this device? Your data stays here.")) return; save(null); close(); paintMenu(); };
+    el.querySelector("[data-s=off]").onclick = () => { if (!confirm("Stop syncing on this device? Your data stays here.")) return; save(null); tellMac(null); close(); paintMenu(); };
     el.querySelector("[data-s=erase]").onclick = async () => {
       if (!confirm("Delete the encrypted copy from the sync service? Every device keeps its own data, but they stop sharing it. This can't be undone.")) return;
-      try { await SyncCore.forget({ url: URL_, code: s.code }); save(null); close(); paintMenu(); toast("Synced copy deleted."); }
+      try { await tellMac(null); await SyncCore.forget({ url: URL_, code: s.code }); save(null); close(); paintMenu(); toast("Synced copy deleted."); }
       catch (e) { toast(e.message, 6000); }
     };
   }
@@ -219,7 +228,7 @@ if (typeof document !== "undefined") (() => {
   setInterval(() => { if (document.visibilityState === "visible") syncNow(); }, 10 * 60000);
   window.openDeviceSync = openSync;
   // start once the app knows which version it is and has its status
-  const wait = setInterval(() => { if (S.status) { clearInterval(wait); paintMenu(); fromLink(); syncNow(); } }, 300);
+  const wait = setInterval(() => { if (S.status) { clearInterval(wait); paintMenu(); fromLink(); if (saved()) tellMac(saved().code); syncNow(); } }, 300);
   addEventListener("hashchange", fromLink);
 })();
 
