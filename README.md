@@ -58,6 +58,10 @@ Overlaps are matched one play to one play, so looped songs are never collapsed: 
 - IP addresses and private-session flags in Spotify exports are never stored.
 - Lookups send only artist and song names (MusicBrainz, Apple's catalogue search) or Spotify track IDs (Spotify's public embed info, for covers).
 
+## Device sync
+
+Optional, encrypted sync between your own devices, through a small relay you host for free. See [sync/README.md](sync/README.md).
+
 ## Publishing the friends version
 
 Commit, then `./publish.sh`. It pushes `static/` to the `gh-pages` branch, the site updates in about a minute, and installed copies refresh themselves on next open.

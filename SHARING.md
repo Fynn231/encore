@@ -37,6 +37,10 @@ Only for people you add yourself. Spotify caps unapproved apps at 5 users, so sa
 
 They get Spotify's own top artists and tracks straight away, plus recent plays each time they open encore. Anyone not on the list gets a clear "not on the invite list" message.
 
+## Keeping devices in step
+
+If device sync is set up (*menu → Sync my devices*): tap **This is my first device**, then on the other device open the same menu and paste the code. Keep the code private.
+
 ## Moving data between devices
 
 *Menu → Back up my data* saves a file. Importing it into encore on another device (or the Mac version) brings everything along without duplicates.

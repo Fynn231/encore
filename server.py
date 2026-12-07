@@ -304,12 +304,17 @@ def insert_play(c, p, used=None):
     """Insert a play unless encore already has it. Returns 'added' | 'merged' | 'dup'. Every match is one play to
     one play, so a song on loop keeps all its plays. `used` holds rows already matched during one 'basic' import."""
     song, ts, ms, src = song_key(p["track_name"], p["artist_name"]), p["ts"], p["ms_played"], p["source"]
+    claim = (lambda r: used.add(r["id"])) if used is not None else (lambda r: None)
+    free = lambda rows: next((r for r in rows if used is None or r["id"] not in used), None)
     if src in ("api", "lb"):
         # Spotify reports the same exact time for a play on every fetch
-        if c.execute("SELECT 1 FROM plays WHERE song=? AND ts BETWEEN ? AND ? AND source!='basic' LIMIT 1", (song, ts - 5, ts + 5)).fetchone():
+        row = c.execute("SELECT id FROM plays WHERE song=? AND ts BETWEEN ? AND ? AND source!='basic' LIMIT 1", (song, ts - 5, ts + 5)).fetchone()
+        if row:
+            claim(row)
             return "dup"
-        row = c.execute("SELECT id FROM plays WHERE song=? AND ts=? AND source='basic' ORDER BY ms_played DESC LIMIT 1", (song, ts - ts % 60)).fetchone()
-        if row:  # same play from an Account data file: keep its real listening time, gain the exact time and id
+        row = free(c.execute("SELECT id FROM plays WHERE song=? AND ts=? AND source='basic' ORDER BY ms_played DESC", (song, ts - ts % 60)).fetchall())
+        if row:
+            claim(row)  # same play from an Account data file: keep its real listening time, gain the exact time and id
             c.execute("UPDATE plays SET ts=?, track_id=?, album_name=?, source=? WHERE id=?", (ts, p.get("track_id"), p.get("album_name"), src, row["id"]))
             return "merged"
     elif src == "basic":
@@ -324,11 +329,14 @@ def insert_play(c, p, used=None):
             c.execute("UPDATE plays SET ms_played=? WHERE id=?", (ms, row["id"]))
             return "merged"
     else:
-        if c.execute("SELECT 1 FROM plays WHERE song=? AND ts=? AND ms_played=? AND source NOT IN ('api','lb','basic') LIMIT 1", (song, ts, ms)).fetchone():
+        row = c.execute("SELECT id FROM plays WHERE song=? AND ts=? AND ms_played=? AND source NOT IN ('api','lb','basic') LIMIT 1", (song, ts, ms)).fetchone()
+        if row:
+            claim(row)
             return "dup"
         row = src == "export" and c.execute(f"""SELECT id FROM plays WHERE song=? AND ts BETWEEN ? AND ? AND source IN {LIVE}
             ORDER BY ABS(ts - ?) LIMIT 1""", (song, ts - 180, ts + 180, ts)).fetchone()
         if row:  # the export's version has the real listening time, skips and device
+            claim(row)
             c.execute("""UPDATE plays SET ts=?, ms_played=?, skipped=?, shuffle=?, reason_start=?, reason_end=?,
                    platform=?, country=?, offline=?, source='export' WHERE id=?""",
                       (ts, ms, p.get("skipped"), p.get("shuffle"), p.get("reason_start"), p.get("reason_end"),
@@ -348,16 +356,25 @@ def insert_play(c, p, used=None):
 def insert_all(c, plays, totals):
     """Insert a whole import: exact sources first, then Account data plays, longest first so the real listen (not a
     two-second skip in the same minute) pairs up with the live play. Days the extended history covers don't need them."""
+    used, twins = set(), set()
+    for i, p in enumerate(plays):   # identical Account data plays pair up first (see merge() in local.js)
+        if p["source"] == "basic":
+            for r in c.execute("SELECT id FROM plays WHERE song=? AND source='basic' AND ts BETWEEN ? AND ? AND ms_played=?",
+                               (song_key(p["track_name"], p["artist_name"]), p["ts"], p["ts"] + 59, p["ms_played"])).fetchall():
+                if r["id"] not in used:
+                    used.add(r["id"])
+                    twins.add(i)
+                    totals["dup"] += 1
+                    break
     for p in plays:
         if p["source"] != "basic":
-            totals[insert_play(c, p)] += 1
+            totals[insert_play(c, p, used)] += 1
     days = {r[0] for r in c.execute("SELECT DISTINCT ts/86400 FROM plays WHERE source='export' AND track_id IS NOT NULL")}
     lo, hi = c.execute("SELECT MIN(ts), MAX(ts) FROM plays WHERE source='export' AND track_id IS NOT NULL").fetchone()
     covered = lambda ts: bool(days) and ts // 86400 in days and lo - 60 <= ts <= hi
     if days:
         c.executemany("DELETE FROM plays WHERE id=?", [(r[0],) for r in c.execute("SELECT id, ts FROM plays WHERE source='basic'").fetchall() if covered(r[1])])
-    used = set()
-    for p in sorted((p for p in plays if p["source"] == "basic"), key=lambda p: -p["ms_played"]):
+    for p in sorted((p for i, p in enumerate(plays) if p["source"] == "basic" and i not in twins), key=lambda p: -p["ms_played"]):
         totals["dup" if covered(p["ts"]) else insert_play(c, p, used)] += 1
 
 
@@ -500,6 +517,7 @@ def api_backup(q):
     rows = db().execute("""SELECT ts, track_id, track_name, artist_name, album_name, ms_played, skipped, shuffle, platform, source
         FROM plays WHERE source != 'demo' ORDER BY ts""").fetchall()
     return {"encore_backup": 1, "exported_at": int(time.time()), "offline": meta_get("offline_sessions") or [],
+            "offline_deleted": meta_get("offline_deleted") or [],
             "plays": [[r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], BACKUP_SRC.get(r[9], "ext")] for r in rows]}
 
 
@@ -516,8 +534,19 @@ def import_backup(obj):
                                    "album_name": p[4], "ms_played": int(p[5] or 0), "skipped": p[6], "shuffle": p[7], "platform": p[8],
                                    "source": back.get(p[9], "export")})
         insert_all(c, plays, totals)
+        # plays already here may be missing details the other copy knows (cover id, album, skip)
+        c.executemany("""UPDATE plays SET track_id=COALESCE(track_id,?), album_name=COALESCE(album_name,?), skipped=COALESCE(skipped,?)
+            WHERE song=? AND ts=? AND (track_id IS NULL OR album_name IS NULL OR skipped IS NULL)""",
+                      [(p["track_id"], p["album_name"], p["skipped"], song_key(p["track_name"], p["artist_name"]), p["ts"])
+                       for p in plays if p["track_id"] or p["album_name"] or p["skipped"] is not None])
         c.commit()
+    gone = set(meta_get("offline_deleted") or []) | {i for i in obj.get("offline_deleted") or [] if isinstance(i, int)}
+    if gone:
+        meta_set("offline_deleted", sorted(gone))
+        meta_set("offline_sessions", [s for s in meta_get("offline_sessions") or [] if s["id"] not in gone])
     for s in obj.get("offline") or []:
+        if isinstance(s, dict) and s.get("start") in gone:
+            continue
         try:
             offline_add(s)
         except ValueError:
@@ -784,6 +813,7 @@ def offline_add(o):
     saved = meta_get("offline_sessions") or []
     if any(start < s["end"] and end > s["start"] for s in saved):
         raise ValueError("That overlaps a session you've already added.")
+    meta_set("offline_deleted", [i for i in meta_get("offline_deleted") or [] if i != start])
     saved.append({"id": start, "start": start, "end": end, "ms": ms})
     meta_set("offline_sessions", saved)
     return {"sessions": offline_sessions()}
@@ -1754,6 +1784,8 @@ class Handler(BaseHTTPRequestHandler):
                 o = json.loads(body or b"{}")
                 if u.path.endswith("delete"):
                     meta_set("offline_sessions", [s for s in meta_get("offline_sessions") or [] if s["id"] != o.get("id")])
+                    if isinstance(o.get("id"), int):
+                        meta_set("offline_deleted", sorted(set(meta_get("offline_deleted") or []) | {o["id"]}))
                     return self.send(200, {"sessions": offline_sessions()})
                 try:
                     return self.send(200, offline_add(o))

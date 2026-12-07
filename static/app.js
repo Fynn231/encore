@@ -471,9 +471,9 @@ $("#offline").addEventListener("click", async (e) => {
     try { await api("/api/offline", json({ start: ts("#offS"), end: ts("#offE"), ms: Math.round(+$("#offM").value * 60000) })); }
     catch (err) { $("#offErr").textContent = err.message; return; }
     if (offForm.live) localStorage.removeItem("encoreOfflineSince");
-    offForm = null; toast("Offline time added."); loadAll();
+    offForm = null; toast("Offline time added."); loadAll(); dispatchEvent(new Event("encore:changed"));
   }
-  if (a === "del") { if (!confirm("Remove this offline session?")) return; await api("/api/offline/delete", json({ id: +b.dataset.id })); loadAll(); }
+  if (a === "del") { if (!confirm("Remove this offline session?")) return; await api("/api/offline/delete", json({ id: +b.dataset.id })); loadAll(); dispatchEvent(new Event("encore:changed")); }
   loadOffline();
 });
 setInterval(() => { const t = $("#offTimer"); if (t) t.textContent = hm(Date.now() / 1000 - offStart()); }, 30000);
@@ -552,7 +552,7 @@ function renderSync(st) {
   av.style.backgroundImage = u && u.image ? `url('${u.image}')` : "";
   av.textContent = u && !u.image ? initials(u.name) : "";
   const c = st.counts;
-  if (st.local) { $("#foot").innerHTML = c.plays ? `${fmt(c.plays)} plays stored only on this device${c.first_ts ? ` · since ${dateFmt(c.first_ts)}` : ""}` : ""; return; }
+  if (st.local) { $("#foot").innerHTML = c.plays ? `${fmt(c.plays)} plays stored on this device${c.first_ts ? ` · since ${dateFmt(c.first_ts)}` : ""}` : ""; return; }
   $("#foot").innerHTML = c.plays ? `${fmt(c.plays)} plays stored locally${c.first_ts ? ` · since ${dateFmt(c.first_ts)}` : ""} · ${fmt(c.export_plays || 0)} from your export, ${fmt(c.api_plays || 0)} from live sync` : "";
 }
 
@@ -690,7 +690,12 @@ function showLocalSetup(st = S.status || {}) {
   el.innerHTML = `<div class="setup-box">
     <div class="brand"><span class="disc"></span>encore</div>
     <h1>Your whole Spotify history, finally worth looking at.</h1>
-    <p class="lede">Stats, a story about your year, and games made from everything you've ever played. It all runs in your browser, so <b>your listening history never leaves this device</b>.</p>
+    <p class="lede">Stats, a story about your year, and games made from everything you've ever played. It all runs in your browser, so <b>your listening history stays private to you</b>.</p>
+    ${(window.ENCORE_CONFIG || {}).syncUrl ? `<div class="step"><div class="n">⇄</div><div>
+      <h3>Already use encore on another device?</h3>
+      <p>Turn on device sync there, then paste its code here to bring everything over.</p>
+      <button class="btn" id="setupSync">I have a sync code</button>
+    </div></div>` : ""}
     <div class="step"><div class="n">1</div><div>
       <h3>Ask Spotify for your data</h3>
       <p>On your <a href="https://www.spotify.com/account/privacy/" target="_blank" rel="noopener">Spotify privacy page</a>, tick <b>Extended streaming history</b> and confirm the email. Spotify emails you a download link, usually within a few weeks (up to 30 days).</p>
@@ -729,6 +734,7 @@ function showLocalSetup(st = S.status || {}) {
   el.hidden = false;
   $("#setupImport").onclick = () => $("#fileInput").click();
   $("#setupInstall").onclick = installHelp;
+  if ($("#setupSync")) $("#setupSync").onclick = () => window.openDeviceSync && openDeviceSync();
   $("#lbGo").onclick = () => connectListenBrainz($("#lbUser").value, $("#lbErr"));
   if ($("#setupConnect")) $("#setupConnect").onclick = async () => (location.href = (await api("/api/local/spotify/login")).url);
   $("#saveName").onclick = () => { localStorage.setItem("encoreName", $("#lname").value.trim()); toast("Saved"); pollStatus(); };
@@ -801,6 +807,7 @@ async function importFiles(files) {
   toast(tot.files ? `Imported ${fmt(tot.added)} new plays from ${tot.files} file(s)` + (tot.merged ? `, upgraded ${fmt(tot.merged)} live plays` : "") + (tot.dup ? `, skipped ${fmt(tot.dup)} duplicates` : "") + (tot.filled ? `, matched albums and covers for ${fmt(tot.filled)} plays` : "") : "No Spotify or Apple Music listening history found in that file", 7000);
   $("#setup").hidden = true;
   loadAll(); await pollStatus();
+  if (tot.files) dispatchEvent(new Event("encore:changed"));
   const pend = localStorage.getItem("encorePendingDuet");
   if (pend && tot.files) openPlay("duet", { code: pend });
 }
@@ -835,6 +842,7 @@ document.addEventListener("click", (e) => {
     const a = act.dataset.act;
     if (a === "install") installHelp();
     if (a === "backup") backupData();
+    if (a === "devsync" && window.openDeviceSync) openDeviceSync();
     if (a === "lb") {
       if (S.status && S.status.lb_user) { if (confirm("Disconnect ListenBrainz? Plays already saved stay on this device.")) api(MODE === "server" ? "/api/lb/disconnect" : "/api/local/lb/disconnect", { method: "POST" }).then(() => pollStatus()); }
       else { const u = prompt("Your ListenBrainz username:"); if (u) connectListenBrainz(u); }
@@ -880,7 +888,7 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   MODE = await detectMode();
   if (MODE === "local") {
     document.body.classList.add("local");
-    $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button><button data-act="backup">Back up my data…</button>
+    $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button><button data-act="devsync" hidden>Sync my devices…</button><button data-act="backup">Back up my data…</button>
       <button data-act="demo">Load demo data</button><button data-act="wipe" class="danger">Delete my data from this device</button>`;
     if ("serviceWorker" in navigator) {
       // when an updated version takes over, reload once so old and new files never mix (skipped on a first-ever visit)

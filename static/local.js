@@ -64,6 +64,7 @@ const Local = (() => {
     art = new Map(Object.entries((await kvGet("art")) || {}));
     artistImg = new Map(Object.entries((await kvGet("artistImg")) || {}));
     offline = (await kvGet("offline")) || [];
+    offlineGone = (await kvGet("offlineGone")) || [];
     reindex();
     if ((await kvGet("dataV")) !== 2) {   // one-time repair: earlier versions counted Account data and live plays twice
       const basic = plays.filter((p) => p.src === "basic");
@@ -240,7 +241,7 @@ const Local = (() => {
   const knownFrom = () => (!plays.length || plays[0].src === "demo" || plays[0].src === "ext" ? 0 : plays[0].ts + 30 * DAY_S);
 
   /* offline sessions: logged time only, never songs (see server.py for the rules) */
-  let offline = [];
+  let offline = [], offlineGone = [];   // removed session ids, so syncing doesn't bring them back
   function offlineSessions() {
     if (!offline.length) return [];
     let covered = 0;
@@ -271,7 +272,8 @@ const Local = (() => {
     if (ms <= 0 || ms > (end - start) * 1000 + 60000) throw new Error("Listening time can't be longer than the session.");
     if (offline.some((s) => start < s.end && end > s.start)) throw new Error("That overlaps a session you've already added.");
     offline = [...offline, { id: start, start, end, ms }];
-    await kvSet("offline", offline);
+    offlineGone = offlineGone.filter((i) => i !== start);
+    await kvSet("offline", offline); await kvSet("offlineGone", offlineGone);
     return { sessions: offlineSessions() };
   }
 
@@ -654,14 +656,24 @@ const Local = (() => {
     plays.forEach(put);
     incoming.forEach(enrich);
     const add = (p) => { plays.push(p); put(p); added++; };
+    // A backup or another device can send a skip and a full listen of one song from the same minute. `used` marks plays
+    // that already have a partner in this batch, and identical Account data plays pair up first.
+    const used = new Set(), twin = new Set();
+    for (const p of incoming) {
+      if (p.src !== "basic") continue;
+      const m = at(p).find((x) => x.src === "basic" && x.ms === p.ms && !used.has(x));
+      if (m) { used.add(m); twin.add(p); dup++; }
+    }
     for (const p of incoming) {
       if (p.src === "basic") continue;
+      let same = null;
       if (live(p)) {
-        if ([-1, 0, 1].some((d) => at(p, d).some((x) => x.src !== "basic" && Math.abs(x.ts - p.ts) <= 5))) { dup++; continue; }
-        const b = at(p).filter((x) => x.src === "basic").sort((x, y) => y.ms - x.ms)[0];
-        if (b) { take(b); Object.assign(b, { ts: p.ts, tid: p.tid, al: p.al, src: p.src }); enrich(b); put(b); merged++; continue; }
-      } else if (at(p).some((x) => x.ts === p.ts && x.ms === p.ms && !live(x) && x.src !== "basic")) { dup++; continue; }
-      add(p);
+        for (const d of [-1, 0, 1]) same = same || at(p, d).find((x) => x.src !== "basic" && Math.abs(x.ts - p.ts) <= 5);
+        if (same) { used.add(same); dup++; continue; }
+        const b = at(p).filter((x) => x.src === "basic" && !used.has(x)).sort((x, y) => y.ms - x.ms)[0];
+        if (b) { take(b); Object.assign(b, { ts: p.ts, tid: p.tid, al: p.al, src: p.src }); enrich(b); put(b); used.add(b); merged++; continue; }
+      } else if ((same = at(p).find((x) => x.ts === p.ts && x.ms === p.ms && !live(x) && x.src !== "basic"))) { used.add(same); dup++; continue; }
+      add(p); used.add(p);
     }
     // the extended history replaces live plays (it has real listening time & skips) and, on days it covers, Account data
     const ext = new Map(), days = new Set();
@@ -673,8 +685,7 @@ const Local = (() => {
       gone.forEach(take); plays = plays.filter((p) => !gone.has(p)); added -= gone.size; merged += gone.size;
     }
     // longest first, so the real listen (not a two-second skip in the same minute) pairs up with the live play
-    const used = new Set();
-    for (const p of incoming.filter((x) => x.src === "basic").sort((x, y) => y.ms - x.ms)) {
+    for (const p of incoming.filter((x) => x.src === "basic" && !twin.has(x)).sort((x, y) => y.ms - x.ms)) {
       if (covered(p)) { dup++; continue; }
       const free = at(p).filter((x) => !used.has(x)), m = free.find((x) => x.ms === p.ms) || free.find(live);
       if (!m) { add(p); used.add(p); continue; }
@@ -712,8 +723,19 @@ const Local = (() => {
             src: ["ext", "api", "lb", "basic", "apple"].includes(p[9]) ? p[9] : "ext" }));
         if (plays.some((p) => p.src === "demo")) plays = plays.filter((p) => p.src !== "demo");
         const r = merge(rows);
+        // plays already here may be missing details the other copy knows (cover id, album, skip)
+        const known = new Map();
+        for (const x of rows) if (x.tid || x.al || x.sk != null) known.set(songKey(x.t, x.a) + "@" + x.ts, x);
+        for (const p of plays) {
+          const x = (!p.tid || !p.al || p.sk == null) && known.get(p.k + "@" + p.ts);
+          if (x) { p.tid = p.tid || x.tid; p.al = p.al || x.al; p.sk = p.sk == null ? x.sk : p.sk; }
+        }
+        reindex();
         await save();
-        for (const s of Array.isArray(obj.offline) ? obj.offline : []) await offlineAdd(s || {}).catch(() => {});
+        offlineGone = [...new Set([...offlineGone, ...(Array.isArray(obj.offline_deleted) ? obj.offline_deleted : []).filter(Number.isInteger)])];
+        offline = offline.filter((s) => !offlineGone.includes(s.id));
+        await kvSet("offline", offline); await kvSet("offlineGone", offlineGone);
+        for (const s of Array.isArray(obj.offline) ? obj.offline : []) if (s && !offlineGone.includes(s.start)) await offlineAdd(s).catch(() => {});
         return { added: r.added, merged: r.merged, dup: r.dup, files: 1 };
       }
     }
@@ -768,7 +790,7 @@ const Local = (() => {
     reindex();
     await save();
   }
-  async function wipe() { offline = []; await kvSet("offline", []); plays = []; art = new Map(); artistImg = new Map(); await kvSet("plays", []); await kvSet("art", {}); await kvSet("artistImg", {}); await kvSet("top", null); setTok(null); ["encoreLastImport", "encoreLastSync", "encoreSpUser"].forEach((k) => localStorage.removeItem(k)); spUser = null; disconnectLB(); }
+  async function wipe() { dispatchEvent(new Event("encore:wiped")); offline = []; offlineGone = []; await kvSet("offline", []); await kvSet("offlineGone", []); plays = []; art = new Map(); artistImg = new Map(); await kvSet("plays", []); await kvSet("art", {}); await kvSet("artistImg", {}); await kvSet("top", null); setTok(null); ["encoreLastImport", "encoreLastSync", "encoreSpUser"].forEach((k) => localStorage.removeItem(k)); spUser = null; disconnectLB(); }
 
   /* ── Spotify connect (invite-only: Spotify lets an unapproved app sign in only the accounts its owner adds) ── */
   const CID = (window.ENCORE_CONFIG || {}).spotifyClientId;
@@ -1021,7 +1043,7 @@ const Local = (() => {
     const u = new URL(path, location.href), route = u.pathname.replace(/^.*\/api\//, ""), q = Object.fromEntries(u.searchParams);
     if (route === "import") return importFile(opts.body);
     if (route === "local/demo") { await loadDemo(); return { ok: true }; }
-    if (route === "backup") return { encore_backup: 1, exported_at: now(), offline, plays: plays.filter((p) => p.src !== "demo").map(pack) };
+    if (route === "backup") return { encore_backup: 1, exported_at: now(), offline, offline_deleted: offlineGone, plays: plays.filter((p) => p.src !== "demo").map(pack) };
     if (route === "local/wipe") { await wipe(); return { ok: true }; }
     if (route === "local/spotify/login") return { url: await loginUrl() };
     if (route === "local/spotify/disconnect") { setTok(null); localStorage.removeItem("encoreSpUser"); localStorage.removeItem("encoreLastSync"); spUser = null; return { ok: true }; }
@@ -1030,7 +1052,7 @@ const Local = (() => {
     if (route === "local/lb/sync") return { ok: true, added: await syncLB() };
     if (route === "local/lb/disconnect") { disconnectLB(); return { ok: true }; }
     if (route === "offline") return opts.method === "POST" ? offlineAdd(JSON.parse(opts.body)) : { sessions: offlineSessions() };
-    if (route === "offline/delete") { const { id } = JSON.parse(opts.body); offline = offline.filter((s) => s.id !== id); await kvSet("offline", offline); return { sessions: offlineSessions() }; }
+    if (route === "offline/delete") { const { id } = JSON.parse(opts.body); offline = offline.filter((s) => s.id !== id); offlineGone = [...new Set([...offlineGone, id])]; await kvSet("offline", offline); await kvSet("offlineGone", offlineGone); return { sessions: offlineSessions() }; }
     if (route === "sync") { const added = (await syncRecent()) + (await syncLB()); return { ok: true, added }; }
     if (route === "logout" || route === "config") return { ok: true };
     const fn = R[route];

@@ -126,6 +126,14 @@ main { position: relative; z-index: 1; max-width: 1320px; margin: 0 auto; paddin
 
 @media (max-width: 720px) { #offline { order: -1; } }   /* first thing on a phone */
 
+/* device sync */
+#syncDlg { z-index: 75; }
+.sync-box { padding: 22px; }
+.sync-box h2 { font-size: 18px; margin-bottom: 6px; }
+.sync-box .sub { margin-bottom: 14px; }
+.sync-box .field input { min-width: 0; font-size: 16px; }
+.sync-code { font: 600 18px ui-monospace, Menlo, monospace; letter-spacing: .04em; text-align: center; padding: 16px 10px; margin-bottom: 14px; background: var(--bg); border: 1px dashed var(--line-2); border-radius: 12px; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+
 /* fresh pressings */
 .fresh-head { display: flex; align-items: baseline; gap: 12px; margin: 0 2px 10px; }
 .fresh-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
