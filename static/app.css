@@ -134,6 +134,10 @@ main { position: relative; z-index: 1; max-width: 1320px; margin: 0 auto; paddin
 .sync-box .field input { min-width: 0; font-size: 16px; }
 .sync-code { font: 600 18px ui-monospace, Menlo, monospace; letter-spacing: .04em; text-align: center; padding: 16px 10px; margin-bottom: 14px; background: var(--bg); border: 1px dashed var(--line-2); border-radius: 12px; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
 
+.card.moved { border-color: var(--accent); order: -2; }
+.moved .sub { margin: 6px 0 14px; }
+.moved a.btn { text-decoration: none; color: var(--text); }
+
 /* fresh pressings */
 .fresh-head { display: flex; align-items: baseline; gap: 12px; margin: 0 2px 10px; }
 .fresh-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }

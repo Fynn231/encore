@@ -1,0 +1,6 @@
+# Hosts the app itself at https://encore.fynn231.workers.dev (its own web origin, so no other site can read its data).
+name = "encore"
+compatibility_date = "2026-11-01"
+
+[assets]
+directory = "../static"

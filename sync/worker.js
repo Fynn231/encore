@@ -12,7 +12,7 @@
 const MAX_CHUNK = 1_500_000;          // one month of heavy listening is about 150 KB
 const MAX_SPACE = 60_000_000;
 const DEFAULT_MAX_SPACES = 25;        // this relay is for you and your friends, not the whole internet
-const ORIGINS = ["https://fynn231.github.io", "http://127.0.0.1:8888", "http://localhost:8888"];
+const ORIGINS = ["https://encore.fynn231.workers.dev", "https://fynn231.github.io", "http://127.0.0.1:8888", "http://localhost:8888"];
 
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const sha = async (data) => hex(await crypto.subtle.digest("SHA-256", data));
