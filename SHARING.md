@@ -15,6 +15,7 @@ That's it for the basics. Everything runs in their browser and their data stays 
 ## 2. Get their whole history (recommended)
 
 - **Spotify users**: go to spotify.com/account/privacy, tick **Extended streaming history**, and confirm the email. Spotify emails a download link within a few weeks (up to 30 days). Drop `my_spotify_data.zip` into encore, no need to unzip it.
+  - If Spotify sends the smaller **Account data** download first (about a year), drop that zip in too. Its library and playlist files give encore the albums and covers.
 - **Apple Music users**: go to privacy.apple.com → request a copy of your data → **Apple Media Services information**. Drop the zip into encore as-is.
 
 While they wait, **Try the demo** on the welcome screen shows what it'll look like.

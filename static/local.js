@@ -236,6 +236,9 @@ const Local = (() => {
     return { bucket, points: bucketKeys(f, t, bucket).map((k) => ({ k, ms: (got.get(k) || {}).ms || 0, plays: (got.get(k) || {}).plays || 0 })) };
   }
 
+  // When encore can start calling something a first listen (see known_from in server.py)
+  const knownFrom = () => (!plays.length || plays[0].src === "demo" || plays[0].src === "ext" ? 0 : plays[0].ts + 30 * DAY_S);
+
   /* offline sessions: logged time only, never songs (see server.py for the rules) */
   let offline = [];
   function offlineSessions() {
@@ -305,8 +308,8 @@ const Local = (() => {
     const rows = slice(f, t), pr = prevRanks(kind, f, t);
     let items;
     if (kind === "artists") items = artistArt(topArtists(rows).sort(sort).slice(0, lim)).map((r) => ({ ...r, prev_rank: pr.get(r.artist_name) || null }));
-    else if (kind === "albums") items = trackArt(group(rows, (p) => (p.al ? p.al + "|" + p.a : null), (p) => ({ album_name: p.al, artist_name: p.a, track_id: null, plays: 0, ms: 0 }),
-        (g, p) => { g.plays += p.st; g.ms += p.ms; if (p.tid && (!g.track_id || p.tid > g.track_id)) g.track_id = p.tid; }).sort(sort).slice(0, lim))
+    else if (kind === "albums") items = trackArt(group(rows, (p) => (p.al ? p.al + "|" + p.a : null), (p) => ({ album_name: p.al, artist_name: p.a, track_id: null, plays: 0, ms: 0, _s: new Set() }),
+        (g, p) => { g._s.add(p.k); g.plays += p.st; g.ms += p.ms; if (p.tid && (!g.track_id || p.tid > g.track_id)) g.track_id = p.tid; }).filter((g) => g._s.size > 1).sort(sort).slice(0, lim).map(clean))
       .map((r) => ({ ...r, prev_rank: pr.get(r.album_name + "|" + r.artist_name) || null }));
     else items = trackArt(topTracks(rows).sort(sort).slice(0, lim).map(clean)).map((r) => ({ ...r, prev_rank: pr.get(r.song) || null }));
     return { items, range_all: q.range === "all" };
@@ -342,7 +345,7 @@ const Local = (() => {
     const [f, t] = resolveRange(q), rows = slice(f, t), n = now();
     const firstHeard = new Map();
     for (const p of plays) if (p.st && !firstHeard.has(p.a)) firstHeard.set(p.a, p.ts);
-    const disc = group(rows.filter((p) => p.st && firstHeard.get(p.a) >= f && firstHeard.get(p.a) < t), (p) => p.a, (p) => ({ artist_name: p.a, first_ts: firstHeard.get(p.a), plays: 0 }), (g) => g.plays++)
+    const sure = Math.max(f, knownFrom()), disc = group(rows.filter((p) => p.st && firstHeard.get(p.a) >= sure && firstHeard.get(p.a) < t), (p) => p.a, (p) => ({ artist_name: p.a, first_ts: firstHeard.get(p.a), plays: 0 }), (g) => g.plays++)
       .sort((a, b) => b.plays - a.plays).slice(0, 8);
     const weeks = group(rows.filter((p) => p.st), (p) => p.k + "#" + Math.floor(p.ts / 604800), (p) => ({ k: p.k, track_id: p.tid || null, track_name: p.t, artist_name: p.a, n: 0, start_ts: p.ts }), (g, p) => { g.n++; if (p.ts < g.start_ts) g.start_ts = p.ts; });
     const obs = group(weeks, (w) => w.k, (w) => ({ ...w, peak: 0 }), (g, w) => { if (w.n > g.peak) { g.peak = w.n; g.start_ts = w.start_ts; } }).sort((a, b) => b.peak - a.peak).slice(0, 6);
@@ -366,7 +369,7 @@ const Local = (() => {
     const rank = topArtists(plays).filter((a) => a.plays > tot.plays).length + 1;
     const tracks = trackArt(topTracks(mine).sort(byPlays).slice(0, 12).map(clean));
     const head = artistArt([{ artist_name: name }])[0];
-    return { name, image: head.image, genres: [], total: tot, in_range: inr, first: first ? { track_name: first.t, ts: first.ts } : null, rank, tracks,
+    return { name, image: head.image, genres: [], total: tot, in_range: inr, first: first ? { track_name: first.t, ts: first.ts, sure: first.ts >= knownFrom() } : null, rank, tracks,
       history: series(tot.first_ts || now(), now() + 1, (p) => p.a === name) };
   };
   R.track = (q) => {
@@ -376,7 +379,7 @@ const Local = (() => {
     const tt = topTracks(mine)[0], skN = mine.filter((p) => p.sk != null);
     const r = trackArt([clean({ ...tt, track_id: mine.find((p) => p.tid)?.tid || null, skip_rate: skN.length ? skN.reduce((s, p) => s + p.sk, 0) / skN.length : null, first_ts: mine[0].ts })])[0];
     r.rank = topTracks(plays).filter((x) => x.plays > r.plays).length + 1;
-    r.history = series(mine[0].ts, now() + 1, match);
+    r.history = series(mine[0].ts, now() + 1, match); r.first_sure = mine[0].ts >= knownFrom();
     return r;
   };
   R.search = (q) => {
@@ -391,45 +394,40 @@ const Local = (() => {
   /* play mode */
   const SEASONS = ["Winter", "Winter", "Spring", "Spring", "Spring", "Summer", "Summer", "Summer", "Autumn", "Autumn", "Autumn", "Winter"];
   const seedOf = (s) => [...String(s)].reduce((a, c, i) => a + c.charCodeAt(0) * (i + 1), 0);
-  R["play/eras"] = () => {
-    const quarters = new Map(), overall = new Map();
-    for (const p of plays) {
-      if (!p.st) continue;
-      const k = p.y * 4 + Math.floor(p.mo / 3);
-      const m = quarters.get(k) || new Map(); m.set(p.a, (m.get(p.a) || 0) + 1); quarters.set(k, m);
+  R["play/eras"] = () => {   // see api_play_eras in server.py
+    const st = plays.filter((p) => p.st), mon = (p) => p.y * 12 + p.mo, blocks = new Map(), overall = new Map();
+    if (!st.length) return { eras: [] };
+    const step = mon(st[st.length - 1]) - mon(st[0]) < 24 ? 1 : 3;
+    for (const p of st) {
+      const k = Math.floor(mon(p) / step), m = blocks.get(k) || new Map();
+      m.set(p.a, (m.get(p.a) || 0) + 1); blocks.set(k, m);
       overall.set(p.a, (overall.get(p.a) || 0) + 1);
     }
-    const grand = [...overall.values()].reduce((a, b) => a + b, 0) || 1;
-    const picks = [];
-    for (const k of [...quarters.keys()].sort((a, b) => a - b)) {
-      const m = quarters.get(k), total = [...m.values()].reduce((a, b) => a + b, 0);
-      if (total < 25) continue;
-      let best = null, bs = 0;
-      for (const [a, n] of m) { if (n < 8) continue; const sh = n / total, sc = sh * Math.sqrt(sh / (overall.get(a) / grand)); if (sc > bs) { bs = sc; best = a; } }
-      if (best) picks.push([k, best]);
-    }
     const merged = [];
-    for (const [k, a] of picks) { const last = merged[merged.length - 1]; if (last && last.artist === a) last.end = k; else merged.push({ artist: a, start: k, end: k }); }
-    const eras = merged.slice(-14).map((m) => {
-      const y0 = Math.floor(m.start / 4), q0 = m.start % 4, y1 = Math.floor(m.end / 4), q1 = m.end % 4;
-      const f = new Date(y0, q0 * 3, 1) / 1000, t = Math.min(new Date(y1, q1 * 3 + 3, 1) / 1000, now() + 1);
-      const rows = slice(f, t);
-      const ms = rows.reduce((s, p) => s + p.ms, 0), pl = rows.reduce((s, p) => s + p.st, 0);
-      const arts = topArtists(rows).sort(byPlays).slice(0, 4).map((a) => ({ artist_name: a.artist_name, plays: a.plays }));
-      const tracks = trackArt(topTracks(rows).sort(byPlays).slice(0, 5).map((x) => ({ track_id: x.track_id, track_name: x.track_name, artist_name: x.artist_name, plays: x.plays })));
-      const lead = rows.filter((p) => p.a === m.artist).reduce((s, p) => s + p.st, 0);
-      const anthem = tracks.find((x) => x.artist_name === m.artist) || tracks[0] || null;
-      const season = SEASONS[q0 * 3 + 1], a = m.artist, an = anthem ? anthem.track_name : a;
+    for (const [k, m] of [...blocks].sort((a, b) => a[0] - b[0])) {
+      const total = [...m.values()].reduce((a, b) => a + b, 0);
+      let best = null, bs = 0;
+      for (const [a, n] of m) { if (n < 8) continue; const sh = n / total, sc = sh * Math.sqrt(sh / (overall.get(a) / st.length)); if (sc > bs) { bs = sc; best = a; } }
+      if (total < 25 || !best) continue;
+      const last = merged[merged.length - 1];
+      if (last && last.artist === best) last.end = k; else merged.push({ artist: best, start: k, end: k });
+    }
+    const month = (m) => new Date(Math.floor(m / 12), m % 12, 1) / 1000, lite = (x) => ({ track_id: x.track_id, track_name: x.track_name, artist_name: x.artist_name, plays: x.plays });
+    return { eras: merged.slice(-14).map((m) => {
+      const f = Math.max(month(m.start * step), plays[0].ts), t = Math.min(month((m.end + 1) * step), now() + 1), rows = slice(f, t), a = m.artist;
+      const ms = rows.reduce((s, p) => s + p.ms, 0), pl = rows.reduce((s, p) => s + p.st, 0), mine = rows.filter((p) => p.a === a), lead = mine.reduce((s, p) => s + p.st, 0);
+      const tracks = trackArt(topTracks(rows).sort(byPlays).slice(0, 5).map(lite)), anthem = trackArt(topTracks(mine).sort(byPlays).slice(0, 1).map(lite))[0];
+      const season = SEASONS[new Date((f + t) * 500).getMonth()], an = anthem.track_name, share = lead / Math.max(1, pl);
       const titles = [`The ${a} Era`, `${season} of “${an}”`, `Life According to ${a}`, `${a} on Repeat`, `“${an}” & Other Obsessions`, `Songs for ${season} Nights`];
-      return { artist: a, from: f, to: t, title: titles[seedOf(a + f) % titles.length], season, ms, plays: pl, share: lead / Math.max(1, pl), artists: arts, tracks, anthem };
-    });
-    return { eras };
+      return { artist: a, from: f, to: t, title: titles[seedOf(a + f) % titles.length], season, ms, plays: pl, share, lift: share / (overall.get(a) / st.length), lead_plays: lead,
+        artists: topArtists(rows).sort(byPlays).slice(0, 4).map((x) => ({ artist_name: x.artist_name, plays: x.plays })), tracks, anthem };
+    }) };
   };
   R["play/firsts"] = (q) => {
     const n = Math.min(+q.n || 5, 10);
     const pool = topTracks(plays).filter((x) => x.plays >= 8).sort(byPlays).slice(0, 250).map(clean);
     const mn = plays.length ? plays[0].ts : 0, mx = plays.length ? plays[plays.length - 1].ts : 0;
-    const late = pool.filter((x) => x.first_ts && x.first_ts > mn + 14 * DAY_S), src = late.length >= n ? late : pool;
+    const late = pool.filter((x) => x.first_ts && x.first_ts > Math.max(mn + 14 * DAY_S, knownFrom())), src = late.length >= n ? late : pool;
     const picks = [...src].sort(() => Math.random() - 0.5).slice(0, n);
     for (const x of picks) {
       const i = lower(x.first_ts) - 1, b = plays[i];
@@ -476,7 +474,7 @@ const Local = (() => {
     const top = topTracks(rows).sort(byPlays).map(clean), tart = topArtists(rows).sort(byPlays);
     const firstTrack = new Map(), firstArtist = new Map();
     for (const p of plays) { if (!p.st) continue; if (!firstTrack.has(p.k)) firstTrack.set(p.k, p.ts); if (!firstArtist.has(p.a)) firstArtist.set(p.a, p.ts); }
-    const isNew = (ts) => ts >= f && ts < t;
+    const sure = Math.max(f, knownFrom()), isNew = (ts) => ts >= sure && ts < t;
     const fresh = top.filter((x) => x.plays > 0 && isNew(firstTrack.get(x.song)));
     const newArtists = tart.filter((a) => isNew(firstArtist.get(a.artist_name))).map((a) => a.artist_name);
     const bSide = fresh[0] && fresh[0] !== top[0] ? fresh[0] : top[1] || null;
@@ -615,8 +613,9 @@ const Local = (() => {
       const base = name.split("/").pop();
       const spotify = /\.json$/i.test(base) && /Streaming_?History/.test(base) && !/Video/.test(base);
       const apple = /(Play Activity|Play History Daily Tracks).*\.csv$/i.test(base) || /Library Tracks\.json$/i.test(base);
+      const catalog = CATALOG.test(base);
       const nested = /\.zip$/i.test(base) && depth < 2;
-      if (!spotify && !apple && !nested) continue;
+      if (!spotify && !apple && !catalog && !nested) continue;
       const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
       const data = u8.subarray(start, start + csize);
       const bytes = method === 8 ? await inflate(data) : data;
@@ -685,6 +684,22 @@ const Local = (() => {
     reindex();
     return { added: Math.max(0, added), dup, merged };
   }
+  const CATALOG = /^(YourLibrary|Playlist\d*)\.json$/;
+  function fillFromCatalog(files) {   // ids and albums for Account data plays (see fill_from_catalog in server.py)
+    const cat = new Map(), add = (t, a, al, uri) => { if (t && a && String(uri).startsWith("spotify:track:")) { const k = songKey(t, a); if (!cat.has(k)) cat.set(k, [uri.slice(14), al || null]); } };
+    for (const f of files) {
+      try {
+        const o = JSON.parse(f.text.replace(/^﻿/, ""));
+        for (const t of o.tracks || []) add(t.track, t.artist, t.album, t.uri);
+        for (const pl of o.playlists || []) for (const x of pl.items || []) if (x.track) add(x.track.trackName, x.track.artistName, x.track.albumName, x.track.trackUri);
+      } catch {}
+    }
+    for (const p of plays) if (p.tid && p.al && !cat.has(p.k)) cat.set(p.k, [p.tid, p.al]);
+    let n = 0;
+    for (const p of plays) if (p.src === "basic" && !p.tid && cat.has(p.k)) { [p.tid, p.al] = cat.get(p.k); n++; }
+    if (n) reindex();
+    return n;
+  }
   async function importFile(file) {
     const buf = await file.arrayBuffer(), u8 = new Uint8Array(buf);
     if (u8[0] === 0x7b) {   // "{": maybe an encore backup
@@ -702,9 +717,11 @@ const Local = (() => {
         return { added: r.added, merged: r.merged, dup: r.dup, files: 1 };
       }
     }
-    const files = u8[0] === 0x50 && u8[1] === 0x4b ? await unzip(buf) : [{ name: file.name, text: new TextDecoder().decode(u8) }];
+    let files = u8[0] === 0x50 && u8[1] === 0x4b ? await unzip(buf) : [{ name: file.name, text: new TextDecoder().decode(u8) }];
     const totals = { added: 0, merged: 0, dup: 0, files: 0 };
     let incoming = [];
+    const catalog = files.filter((f) => CATALOG.test(f.name));
+    files = files.filter((f) => !catalog.includes(f));
     const appleFiles = files.filter((f) => /\.csv$/i.test(f.name) || /Library Tracks\.json$/i.test(f.name));
     if (appleFiles.some((f) => /\.csv$/i.test(f.name))) { incoming = parseApple(appleFiles); totals.files += appleFiles.filter((f) => /\.csv$/i.test(f.name)).length; }
     for (const f of files.filter((x) => !appleFiles.includes(x))) {
@@ -712,9 +729,10 @@ const Local = (() => {
       if (!Array.isArray(recs)) continue;
       incoming = incoming.concat(parse(recs)); totals.files++;
     }
-    if (plays.some((p) => p.src === "demo")) plays = plays.filter((p) => p.src !== "demo");  // real data replaces demo
+    if (incoming.length && plays.some((p) => p.src === "demo")) plays = plays.filter((p) => p.src !== "demo");  // real data replaces demo
     const r = merge(incoming);
     totals.added = r.added; totals.dup = r.dup; totals.merged = r.merged;
+    totals.filled = fillFromCatalog(catalog); totals.files += catalog.length;
     await save();
     localStorage.setItem("encoreLastImport", JSON.stringify({ at: now(), ...totals }));
     return totals;
@@ -882,7 +900,7 @@ const Local = (() => {
         const it = d.item, img = smallImg((it.album || {}).images), big = ((it.album || {}).images || [])[0]?.url || img;
         nowCache.data = { playing: !!d.is_playing, track_id: it.id, track_name: it.name, artist_name: it.artists.map((a) => a.name).join(", "), album_name: (it.album || {}).name,
           image: img, image_lg: big, progress_ms: d.progress_ms || 0, duration_ms: it.duration_ms, device: (d.device || {}).name, fetched_at: Date.now() / 1000,
-          your_plays: plays.filter((p) => p.tid === it.id && p.st).length };
+          your_plays: ((k) => plays.filter((p) => p.k === k && p.st).length)(songKey(it.name, (it.artists[0] || {}).name)) };
       }).catch(() => {});
     }
     return nowCache.data;

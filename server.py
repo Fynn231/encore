@@ -407,7 +407,7 @@ def _collect(blob, name, depth=0):
             apple = bool(APPLE_CSV.search(base)) or base.endswith("Library Tracks.json")
             if base.lower().endswith(".zip") and depth < 2:
                 out += _collect(z.read(n), base, depth + 1)
-            elif spotify or apple:
+            elif spotify or apple or CATALOG.match(base):
                 out.append((base, z.read(n)))
     return out
 
@@ -525,6 +525,38 @@ def import_backup(obj):
     return totals
 
 
+CATALOG = re.compile(r"^(YourLibrary|Playlist\d*)\.json$")
+
+
+def fill_from_catalog(files):
+    """Account data plays have no Spotify id or album, but the library and playlists in the same download do (and so do
+    plays encore already has). Fill them in, so covers and albums work. Returns how many plays gained an id."""
+    cat = {}
+    def add(t, a, al, uri):
+        if t and a and str(uri).startswith("spotify:track:"):
+            cat.setdefault(song_key(t, a), (uri[14:], al))
+    for data in files:
+        try:
+            o = json.loads(data.decode("utf-8-sig"))
+            for t in o.get("tracks") or []:
+                add(t.get("track"), t.get("artist"), t.get("album"), t.get("uri"))
+            for pl in o.get("playlists") or []:
+                for t in (x.get("track") or {} for x in pl.get("items") or []):
+                    add(t.get("trackName"), t.get("artistName"), t.get("albumName"), t.get("trackUri"))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    with write_lock:
+        c = db()
+        for r in c.execute("SELECT song, track_id, album_name FROM plays WHERE track_id IS NOT NULL AND album_name IS NOT NULL GROUP BY song"):
+            cat.setdefault(r["song"], (r["track_id"], r["album_name"]))
+        n = 0
+        for (song,) in c.execute("SELECT DISTINCT song FROM plays WHERE source='basic' AND track_id IS NULL").fetchall():
+            if song in cat:
+                n += c.execute("UPDATE plays SET track_id=?, album_name=? WHERE source='basic' AND track_id IS NULL AND song=?", (*cat[song], song)).rowcount
+        c.commit()
+    return n
+
+
 def import_bytes(name, blob):
     """Import a Spotify or Apple Music export (.zip, .json or .csv), or an encore backup. Returns counts."""
     if blob[:1] == b"{":
@@ -536,6 +568,8 @@ def import_bytes(name, blob):
             pass
     files = _collect(blob, name)
     totals = {"added": 0, "merged": 0, "dup": 0, "files": 0}
+    catalog = [x for x in files if CATALOG.match(os.path.basename(x[0]))]
+    files = [x for x in files if x not in catalog]
     apple = [(f, d) for f, d in files if APPLE_CSV.search(f) or f.endswith("Library Tracks.json")]
     if any(APPLE_CSV.search(f) for f, _ in apple):
         plays = parse_apple(apple)
@@ -558,6 +592,8 @@ def import_bytes(name, blob):
             c = db()
             insert_all(c, plays, totals)
             c.commit()
+    totals["filled"] = fill_from_catalog([d for _, d in catalog])
+    totals["files"] += len(catalog)
     meta_set("last_import", {"at": int(time.time()), **totals})
     return totals
 
@@ -753,6 +789,13 @@ def offline_add(o):
     return {"sessions": offline_sessions()}
 
 
+def known_from():
+    """When encore can start calling something a first listen. A year-long file or live sync starts mid-story, so the
+    first 30 days are mostly old favourites; the extended history goes back to the beginning."""
+    r = db().execute("SELECT ts, source, track_id FROM plays ORDER BY ts LIMIT 1").fetchone()
+    return 0 if not r or r["source"] == "demo" or (r["source"] == "export" and r["track_id"]) else r["ts"] + 30 * 86400
+
+
 def api_overview(q):
     f, t = resolve_range(q)
     cur = period_stats(f, t)
@@ -857,6 +900,7 @@ def api_top(q):
     elif kind == "albums":
         rows = db().execute(f"""SELECT album_name, artist_name, MAX(track_id) track_id, {base}
             FROM plays WHERE ts>=? AND ts<? AND album_name IS NOT NULL GROUP BY album_name, artist_name
+            HAVING COUNT(DISTINCT song)>1  -- singles would just repeat the top songs
             ORDER BY {order} LIMIT ?""", (f, t, limit))
         rows = attach_track_art([dict(r) for r in rows])
     else:
@@ -977,7 +1021,7 @@ def api_insights(q):
         WITH first AS (SELECT artist_name, MIN(ts) first_ts FROM plays WHERE ms_played>={STREAM_MS} GROUP BY artist_name)
         SELECT first.artist_name, first.first_ts, COUNT(*) plays FROM first
         JOIN plays p ON p.artist_name=first.artist_name AND p.ts>=? AND p.ts<? AND p.ms_played>={STREAM_MS}
-        WHERE first.first_ts>=? AND first.first_ts<? GROUP BY first.artist_name ORDER BY plays DESC LIMIT 8""", (f, t, f, t))]
+        WHERE first.first_ts>=? AND first.first_ts<? GROUP BY first.artist_name ORDER BY plays DESC LIMIT 8""", (f, t, max(f, known_from()), t))]
     attach_artist_art(discoveries)
 
     obsessions = [dict(r) for r in c.execute(f"""
@@ -1041,7 +1085,7 @@ def api_artist(q):
     hist = series(mn, int(time.time()) + 1, "AND artist_name=?", (name,))
     head = attach_artist_art([{"artist_name": name}])[0]
     return {"name": name, "image": head.get("image"), "genres": head.get("genres"), "total": tot, "in_range": inr,
-            "first": dict(first) if first else None, "rank": rank, "tracks": tracks, "history": hist}
+            "first": {**dict(first), "sure": first["ts"] >= known_from()} if first else None, "rank": rank, "tracks": tracks, "history": hist}
 
 
 def api_track(q):
@@ -1059,7 +1103,7 @@ def api_track(q):
     rank = c.execute(f"""SELECT COUNT(*)+1 FROM (SELECT SUM(ms_played>={STREAM_MS}) p FROM plays
         GROUP BY song) WHERE p > ?""", (tot["plays"] or 0,)).fetchone()[0]
     hist = series(tot["first_ts"], int(time.time()) + 1, "AND " + where, params)
-    return {**tot, "rank": rank, "history": hist}
+    return {**tot, "rank": rank, "history": hist, "first_sure": tot["first_ts"] >= known_from()}
 
 
 def api_search(q):
@@ -1098,7 +1142,7 @@ def api_now(q):
                "artist_name": ", ".join(a["name"] for a in it.get("artists", [])), "album_name": it["album"]["name"],
                "image": sm, "image_lg": lg, "progress_ms": d.get("progress_ms") or 0, "duration_ms": it.get("duration_ms"),
                "device": (d.get("device") or {}).get("name"), "shuffle": d.get("shuffle_state"), "fetched_at": time.time()}
-        tp = db().execute(f"SELECT SUM(ms_played>={STREAM_MS}) FROM plays WHERE track_id=?", (it["id"],)).fetchone()[0]
+        tp = db().execute(f"SELECT SUM(ms_played>={STREAM_MS}) FROM plays WHERE song=?", (song_key(it["name"], (it.get("artists") or [{}])[0].get("name")),)).fetchone()[0]
         out["your_plays"] = tp or 0
     now_cache.update(at=time.time(), data=out)
     return out
@@ -1137,65 +1181,52 @@ def _seed(s):
 
 
 def api_play_eras(q):
-    """Split lifetime history into 'eras': runs of quarters defined by the artist who was
-    most over-represented then compared with your all-time baseline."""
+    """Split lifetime history into 'eras': runs of months (quarters once there are two years of history) defined by
+    the artist who was most over-represented then compared with your all-time baseline."""
     c = db()
-    rows = c.execute(f"""SELECT CAST(strftime('%Y',ts,'unixepoch','localtime') AS INT) y,
-        (CAST(strftime('%m',ts,'unixepoch','localtime') AS INT)-1)/3 qt, artist_name, COUNT(*) n
-        FROM plays WHERE ms_played>={STREAM_MS} GROUP BY y, qt, artist_name""").fetchall()
-    quarters, overall = {}, {}
+    rows = c.execute(f"""SELECT CAST(strftime('%Y',ts,'unixepoch','localtime') AS INT)*12
+        + CAST(strftime('%m',ts,'unixepoch','localtime') AS INT)-1 m, artist_name, COUNT(*) n
+        FROM plays WHERE ms_played>={STREAM_MS} GROUP BY m, artist_name""").fetchall()
+    if not rows:
+        return {"eras": []}
+    months = [r["m"] for r in rows]
+    step = 1 if max(months) - min(months) < 24 else 3
+    blocks, overall = {}, {}
     for r in rows:
-        quarters.setdefault((r["y"], r["qt"]), {})[r["artist_name"]] = r["n"]
+        b = blocks.setdefault(r["m"] // step, {})
+        b[r["artist_name"]] = b.get(r["artist_name"], 0) + r["n"]
         overall[r["artist_name"]] = overall.get(r["artist_name"], 0) + r["n"]
-    grand = sum(overall.values()) or 1
-    picks = []
-    for key in sorted(quarters):
-        arts = quarters[key]
-        total = sum(arts.values())
-        if total < 25:
-            continue
-        best, best_score = None, 0
-        for a, n in arts.items():
-            if n < 8:
-                continue
-            share = n / total
-            score = share * (share / (overall[a] / grand)) ** 0.5
-            if score > best_score:
-                best, best_score = a, score
-        if best:
-            picks.append((key, best))
+    grand = sum(overall.values())
     merged = []
-    for key, a in picks:
+    for key in sorted(blocks):
+        total = sum(blocks[key].values())
+        big = {a: n / total * (n / total / (overall[a] / grand)) ** 0.5 for a, n in blocks[key].items() if n >= 8}
+        if total < 25 or not big:
+            continue
+        a = max(big, key=big.get)
         if merged and merged[-1]["artist"] == a:
             merged[-1]["end"] = key
         else:
             merged.append({"artist": a, "start": key, "end": key})
-    now = int(time.time())
+    first, now = c.execute("SELECT MIN(ts) FROM plays").fetchone()[0], int(time.time())
+    month = lambda m: int(datetime(m // 12, m % 12 + 1, 1).timestamp())
     eras = []
     for m in merged[-14:]:
-        (y0, q0), (y1, q1) = m["start"], m["end"]
-        f = int(datetime(y0, q0 * 3 + 1, 1).timestamp())
-        ey, em = (y1 + 1, 1) if q1 == 3 else (y1, q1 * 3 + 4)
-        t = min(int(datetime(ey, em, 1).timestamp()), now + 1)
+        f, t = max(month(m["start"] * step), first), min(month((m["end"] + 1) * step), now + 1)
         tot = dict(c.execute(f"SELECT SUM(ms_played) ms, SUM(ms_played>={STREAM_MS}) plays FROM plays WHERE ts>=? AND ts<?", (f, t)).fetchone())
         arts = [dict(r) for r in c.execute(f"""SELECT artist_name, SUM(ms_played>={STREAM_MS}) plays FROM plays
             WHERE ts>=? AND ts<? GROUP BY artist_name ORDER BY plays DESC LIMIT 4""", (f, t))]
-        tracks = attach_track_art([dict(r) for r in c.execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name,
-            SUM(ms_played>={STREAM_MS}) plays FROM plays WHERE ts>=? AND ts<?
-            GROUP BY song ORDER BY plays DESC LIMIT 5""", (f, t))])
-        lead = dict(c.execute(f"SELECT SUM(ms_played>={STREAM_MS}) plays FROM plays WHERE artist_name=? AND ts>=? AND ts<?",
-                              (m["artist"], f, t)).fetchone())
-        anthem = next((x for x in tracks if x["artist_name"] == m["artist"]), tracks[0] if tracks else None)
-        season = SEASONS[q0 * 3 + 2]
+        top = f"""SELECT MAX(track_id) track_id, track_name, artist_name, SUM(ms_played>={STREAM_MS}) plays FROM plays
+            WHERE ts>=? AND ts<? %s GROUP BY song ORDER BY plays DESC LIMIT %d"""
+        tracks = attach_track_art([dict(r) for r in c.execute(top % ("", 5), (f, t))])
         a = m["artist"]
-        an = anthem["track_name"] if anthem else a
+        anthem = attach_track_art([dict(r) for r in c.execute(top % ("AND artist_name=?", 1), (f, t, a))])[0]
+        lead = c.execute(f"SELECT SUM(ms_played>={STREAM_MS}) FROM plays WHERE artist_name=? AND ts>=? AND ts<?", (a, f, t)).fetchone()[0]
+        share, season, an = lead / max(1, tot["plays"]), SEASONS[datetime.fromtimestamp((f + t) / 2).month], anthem["track_name"]
         titles = [f"The {a} Era", f"{season} of “{an}”", f"Life According to {a}", f"{a} on Repeat",
                   f"“{an}” & Other Obsessions", f"Songs for {season} Nights"]
-        eras.append({"artist": a, "from": f, "to": t, "title": titles[_seed(a + str(f)) % len(titles)],
-                     "season": season, "ms": tot["ms"], "plays": tot["plays"],
-                     "share": (lead["plays"] or 0) / max(1, tot["plays"] or 1), "artists": arts, "tracks": tracks,
-                     "anthem": anthem})
-    attach_artist_art([{"artist_name": e["artist"]} for e in eras])
+        eras.append({"artist": a, "from": f, "to": t, "title": titles[_seed(a + str(f)) % len(titles)], "season": season, "ms": tot["ms"],
+                     "plays": tot["plays"], "share": share, "lift": share / (overall[a] / grand), "lead_plays": lead, "artists": arts, "tracks": tracks, "anthem": anthem})
     return {"eras": eras}
 
 
@@ -1208,7 +1239,7 @@ def api_play_firsts(q):
         FROM plays GROUP BY song HAVING plays>=8 ORDER BY plays DESC LIMIT 250""")]
     mn, mx = c.execute("SELECT MIN(ts), MAX(ts) FROM plays").fetchone()
     # prefer songs whose first listen isn't right at the start of your history (those are too easy)
-    late = [p for p in pool if p["first_ts"] and p["first_ts"] > mn + 14 * 86400]
+    late = [p for p in pool if p["first_ts"] and p["first_ts"] > max(mn + 14 * 86400, known_from())]
     src = late if len(late) >= n else pool
     picks = random.sample(src, min(n, len(src)))
     for p in picks:
@@ -1323,9 +1354,9 @@ def api_play_wrap(q):
     tart = sorted(artists.values(), key=lambda x: (-x["plays"], -x["ms"]))
     # brand-new this period: first-ever stream falls inside it
     new_keys = {r[0] for r in c.execute(f"""SELECT song k FROM plays WHERE ms_played>={STREAM_MS}
-        GROUP BY k HAVING MIN(ts)>=? AND MIN(ts)<?""", (f, t))}
+        GROUP BY k HAVING MIN(ts)>=? AND MIN(ts)<?""", (max(f, known_from()), t))}
     new_artists = [r[0] for r in c.execute(f"""SELECT artist_name FROM plays WHERE ms_played>={STREAM_MS}
-        GROUP BY artist_name HAVING MIN(ts)>=? AND MIN(ts)<? ORDER BY COUNT(*) DESC""", (f, t))]
+        GROUP BY artist_name HAVING MIN(ts)>=? AND MIN(ts)<? ORDER BY COUNT(*) DESC""", (max(f, known_from()), t))]
     fresh = [x for k, x in tracks.items() if k in new_keys and x["plays"] > 0]
     fresh.sort(key=lambda x: -x["plays"])
     b_side = fresh[0] if fresh and fresh[0] is not top[0] else (top[1] if len(top) > 1 else None)

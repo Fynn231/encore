@@ -362,7 +362,7 @@ async function renderLiner(opts = {}) {
     { html: `<div class="track-one">${vinylHTML(t1.image_lg || t1.image, t1.track_name, "spin")}
         <div><div class="p-kicker">Side A · Track 1</div><h2 class="big">${esc(t1.track_name)}</h2>
         <div class="say">by <b>${esc(t1.artist_name)}</b>. You played it <b>${fmt(t1.plays)} times</b>, ${fmtHours(t1.ms)} of one song.
-        ${t1d.first_ts ? `You first heard it on <b>${dateFmt(t1d.first_ts, { month: "long", day: "numeric", year: "numeric" })}</b>.` : ""}
+        ${t1d.first_ts && t1d.first_sure ? `You first heard it on <b>${dateFmt(t1d.first_ts, { month: "long", day: "numeric", year: "numeric" })}</b>.` : ""}
         ${obs && obs.peak > 4 ? ` In one week alone it got <b>${obs.peak} plays</b>.` : ""}</div></div></div>` },
     { html: `<div class="p-kicker">Featuring</div><div class="credits" style="margin-top:18px">${ta.items.slice(0, 5).map((a, i) => `
         <div class="credit" style="animation-delay:${i * 180}ms"><span>${esc(a.artist_name)}</span><span class="dots"></span><span class="role">${ROLES[i]}</span><small>${fmt(a.plays)} streams</small></div>`).join("")}</div>` },
@@ -393,7 +393,7 @@ async function renderDisco() {
   const { eras } = await api("/api/play/eras");
   if (!eras.length) { STAGE().innerHTML = `<div class="p-empty">Not enough history for eras yet. Your export will fill this shelf.</div>`; return; }
   const total = eras.reduce((s, e) => s + (e.to - e.from), 0);
-  const yrs = (e) => `${MONTH(e.from)} – ${MONTH(e.to - 86400)}`;
+  const yrs = (e) => { const a = MONTH(e.from), b = MONTH(e.to - 1); return a === b ? a : `${a} – ${b}`; };
   STAGE().innerHTML = `<div class="disco">
     <div class="p-kicker">Discography</div><h1>${eras.length} eras of you</h1>
     <p class="say" style="color:rgba(242,232,213,.6);margin:0">Each record is a stretch of time defined by the artist you leaned on hardest compared with your usual mix.</p>
@@ -407,7 +407,7 @@ async function renderDisco() {
     $$("[data-era]").forEach((el) => el.classList.toggle("on", +el.dataset.era === i));
     $("#eraDetail").innerHTML = `<div class="era-detail"><div>
       <div class="p-kicker">${yrs(e)} · ${Math.round(((e.to - e.from) / total) * 100)}% of your history</div><h2>${esc(e.title)}</h2>
-      <div class="say"><b>${esc(e.artist)}</b> made up ${Math.round(e.share * 100)}% of everything you played.${e.anthem ? ` The anthem: <b>${esc(e.anthem.track_name)}</b>.` : ""}</div>
+      <div class="say">You played <b>${esc(e.artist)}</b> ${fmt(e.lead_plays)} times${e.lift >= 1.5 ? `, <b>${e.lift >= 10 ? fmt(e.lift) : e.lift.toFixed(1)}×</b> your usual amount` : `, ${Math.round(e.share * 100)}% of everything`}.${e.anthem ? ` The anthem: <b>${esc(e.anthem.track_name)}</b>.` : ""}</div>
       <div class="era-stats"><div><b>${fmt(e.plays)}</b><span>streams</span></div><div><b>${fmt(e.ms / 3.6e6)}</b><span>hours</span></div><div><b>${e.artists.length}</b><span>main artists</span></div></div>
       <div class="say" style="font-size:14px">Also on this record: ${e.artists.filter((a) => a.artist_name !== e.artist).map((a) => esc(a.artist_name)).join(", ") || "nobody else"}.</div>
       <div class="p-actions"><button class="p-cta" data-press="${i}">▶ Play this era as Liner Notes</button></div>
@@ -635,7 +635,7 @@ async function renderCard() {
     <div class="lc-info"><div class="p-kicker">Your listener card · ${esc(label)}</div><h1>${esc(p.name)}</h1>
       <div class="say" style="color:rgba(242,232,213,.7);font-size:17px">${esc(p.blurb)} Rarity is based on hours listened: <b>${p.rarity}</b> at ${fmt(p.hours)} h.</div>
       <div class="axes-list">${rows.map(([k, lab], i) => `<div class="axis-row ${i === 0 ? "lead" : ""}"><span>${lab}</span><span class="b"><i style="width:${p.axes[k] * 100}%"></i></span><span>${Math.round(p.axes[k] * 100)}</span></div>`).join("")}
-      ${p.axes.patient == null ? `<div class="say" style="font-size:12.5px;opacity:.55">Patience unlocks when you import your Spotify export (it has skip data).</div>` : ""}</div>
+      ${p.axes.patient == null ? `<div class="say" style="font-size:12.5px;opacity:.55">Patience unlocks with Spotify's Extended streaming history (it has skip data).</div>` : ""}</div>
       ${rangeChips()}
       <div class="p-actions">${dlButton("card", "Save card")}<button class="p-cta ghost" data-game="hub">Back to the crate</button></div>
     </div></div>`;
