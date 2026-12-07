@@ -32,7 +32,7 @@ const SERIF = "New York, Iowan Old Style, Georgia, serif";
 const SANS = "-apple-system, Helvetica Neue, Helvetica, Arial, sans-serif";
 
 /* ── generative record covers (pure SVG so they export cleanly to PNG) ── */
-function coverSVG(seed, { title = "", subtitle = "", data = null, size = 600, cls = "cover" } = {}) {
+function coverSVG(seed, { title = "", subtitle = "", data = null, imgs = [], size = 600, cls = "cover" } = {}) {
   const r = rng(seed), p = pal(seed), S0 = 600;
   const style = Math.floor(r() * 4);
   let art = "";
@@ -69,14 +69,18 @@ function coverSVG(seed, { title = "", subtitle = "", data = null, size = 600, cl
     let x = -600;
     while (x < 600) { const w = 30 + r() * 90; art += `<path d="M${x},600 L${x + 600},0 L${x + 600 + w},0 L${x + w},600Z" fill="${r() > 0.5 ? p.b : p.a}" opacity=".9"/>`; x += w + 20 + r() * 80; }
   }
-  const lines = wrap(title, 17), dark = style === 2;
+  imgs = [...new Set(imgs.filter(Boolean))];
+  const photo = imgs.length > 0, n = imgs.length >= 4 ? 2 : 1, sz = 600 / n;
+  art += imgs.slice(0, n * n).map((u, i) => `<image href="${esc(u)}" x="${(i % n) * sz}" y="${Math.floor(i / n) * sz}" width="${sz}" height="${sz}" preserveAspectRatio="xMidYMid slice"/>`).join("");
+  const gid = "vg" + hashHue(seed) + style + (photo ? "p" : "");
+  const lines = wrap(title, 17), dark = style === 2 && !photo;
   const tc = dark ? p.ink : p.cream;
   const ty = 600 - 44 - (lines.length - 1) * 50;
   const text = lines.map((l, i) => `<tspan x="40" y="${ty + i * 50}">${esc(l)}</tspan>`).join("");
   return `<svg class="${cls}" xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${S0} ${S0}">
     ${art}
-    <rect width="600" height="600" fill="url(#vg${hashHue(seed)})"/>
-    <defs><linearGradient id="vg${hashHue(seed)}" x1="0" y1="0" x2="0" y2="1"><stop offset=".55" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="${dark ? 0 : 0.45}"/></linearGradient></defs>
+    <rect width="600" height="600" fill="url(#${gid})"/>
+    <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="${photo ? 0.6 : 0}"/><stop offset=".2" stop-color="#000" stop-opacity="0"/><stop offset=".5" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="${dark ? 0 : photo ? 0.88 : 0.45}"/></linearGradient></defs>
     <text x="40" y="56" font-family="${SANS}" font-size="15" font-weight="700" letter-spacing="4" fill="${tc}" opacity=".85">${esc(String(subtitle).toUpperCase())}</text>
     <text font-family="${SERIF}" font-size="48" font-weight="500" letter-spacing="-1.5" fill="${tc}">${text}</text>
     <text x="560" y="56" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="20" fill="${tc}" opacity=".8">encore</text>
@@ -88,18 +92,45 @@ function vinylHTML(img, seed, cls = "") {
   return `<div class="vinyl ${cls}"><div class="label" style="${bg}"></div></div>`;
 }
 
-async function downloadSVG(svg, w, h, name) {
-  const url = URL.createObjectURL(new Blob([svg.replace(/class="[^"]*"/, "")], { type: "image/svg+xml" }));
+/* Saved images can't load pictures from the web, so real covers are copied into the drawing first. One that can't be
+   copied is left out, and the drawn artwork underneath shows instead. */
+const inlined = new Map();
+async function inlineCovers(svg) {
+  const urls = [...new Set([...svg.matchAll(/<image href="(https?:[^"]+)"/g)].map((m) => m[1]))];
+  await Promise.all(urls.map(async (u) => {
+    if (inlined.has(u)) return;
+    try {
+      const img = new Image(); img.crossOrigin = "anonymous";
+      await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; setTimeout(bad, 8000); img.src = u.replace(/&amp;/g, "&"); });
+      const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      c.getContext("2d").drawImage(img, 0, 0);
+      inlined.set(u, c.toDataURL("image/jpeg", 0.92));
+    } catch {}
+  }));
+  return svg.replace(/<image href="(https?:[^"]+)"[^>]*\/>/g, (tag, u) => (inlined.has(u) ? tag.replace(u, inlined.get(u)) : ""));
+}
+async function svgToPng(svg, w, h) {
+  const full = await inlineCovers(svg.replace(/<svg class="[^"]*"/, "<svg"));
+  const url = URL.createObjectURL(new Blob([full], { type: "image/svg+xml" }));
   try {
     const img = new Image();
-    await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = url; });
-    const c = document.createElement("canvas"); c.width = w; c.height = h;
-    c.getContext("2d").drawImage(img, 0, 0, w, h);
-    const blob = await new Promise((ok) => c.toBlob(ok, "image/png"));
+    await new Promise((ok, bad) => { img.onload = ok; img.onerror = () => bad(new Error("drawing failed")); img.src = url; });
+    const c = document.createElement("canvas"), x = c.getContext("2d"); c.width = w; c.height = h;
+    x.drawImage(img, 0, 0, w, h);
+    if (full.includes("data:image/jpeg")) { await sleep(250); x.drawImage(img, 0, 0, w, h); }   // Safari paints embedded pictures a moment late
+    return await new Promise((ok) => c.toBlob(ok, "image/png"));
+  } finally { URL.revokeObjectURL(url); }
+}
+async function downloadSVG(svg, w, h, name) {
+  toast("Making your image…", 15000);
+  try {
+    const blob = await svgToPng(svg, w, h), file = new File([blob], name, { type: "image/png" });
+    if (matchMedia("(pointer: coarse)").matches && navigator.canShare && navigator.canShare({ files: [file] })) {   // phones: Save Image, Instagram, Messages…
+      try { await navigator.share({ files: [file] }); toast("Done"); return; } catch (e) { if (e.name === "AbortError") return toast("Cancelled"); }
+    }
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
     toast("Saved " + name);
   } catch (e) { toast("Couldn't export the image: " + e.message); }
-  finally { URL.revokeObjectURL(url); }
 }
 const downloads = {};  // id -> [svg, w, h, filename]
 function dlButton(id, label) { return `<button class="p-cta ghost" data-dl="${id}">↓ ${label}</button>`; }
@@ -214,11 +245,12 @@ function show(view, opts) {
   P.view = view;
   $("#pBack").hidden = view === "hub";
   STAGE().scrollTop = 0;
-  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet, ug: renderUG })[view](opts);
+  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet, ug: renderUG, box: renderBox })[view](opts);
 }
 
 /* ── hub ── */
 const GAMES = [
+  { id: "box", title: "The Box Set", sub: "Your whole year in one story, with a poster to share." },
   { id: "rel", title: "New Releases", sub: "A Single every day, an EP every week, an LP every month, and On this day." },
   { id: "liner", title: "Liner Notes", sub: "Your listening for the period, pressed to vinyl, track by track." },
   { id: "disco", title: "Discography", sub: "Every era of your listening history, shelved as albums." },
@@ -228,15 +260,18 @@ const GAMES = [
   { id: "ug", title: "Underground Index", sub: "How deep do your crates go? Your favourites, measured against everyone else's." },
   { id: "duet", title: "Split Single", sub: "Send a friend your listening code. See how your taste lines up." },
 ];
-function renderHub() {
+async function renderHub() {
+  const mine = uniq((await api(`/api/top?kind=tracks&limit=40&${rangeQS(P.range)}`)).items.map(big));
+  if (P.view !== "hub") return;
+  const at = (i) => (mine.length > GAMES.length ? mine[i] : null);
   STAGE().innerHTML = `<div class="hub">
     <div class="p-kicker">encore · play</div>
     <h1>Put a <em>record</em> on.</h1>
     <p class="lede">Your listening history, turned into things to flip through, play and share. Pick the period to press, then pull a record from the crate.</p>
     ${rangeChips()}
-    <div class="crate">${GAMES.map((g) => `
+    <div class="crate">${GAMES.map((g, i) => `
       <button class="sleeve" data-game="${g.id}">
-        <div class="sl">${vinylHTML(null, g.id)}${coverSVG("hub-" + g.id, { title: g.title, subtitle: g.id === "duet" ? "for two" : g.id === "rel" ? "fresh" : g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
+        <div class="sl">${vinylHTML(at(i), g.id)}${coverSVG("hub-" + g.id, { title: g.title, imgs: g.id === "box" ? mine.slice(0, 4) : [at(i)], subtitle: g.id === "box" ? "year in review" : g.id === "duet" ? "for two" : g.id === "rel" ? "fresh" : g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
         <h3>${g.title}</h3><p>${g.sub}</p>
       </button>`).join("")}</div>
   </div>`;
@@ -324,10 +359,10 @@ const ROLES = ["lead vocals", "harmonies", "rhythm section", "strings & keys", "
 async function renderLiner(opts = {}) {
   const range = opts.range || P.range, label = rangeLabel(opts.range ? { label: opts.label } : range), rq = rangeQS(range);
   STAGE().innerHTML = loading("Pressing your record…");
-  const [ov, tt, ta, ins, clock] = await Promise.all([
+  const [ov, tt, ta, ins, clock] = await settle(() => Promise.all([
     api(`/api/overview?${rq}`), api(`/api/top?kind=tracks&limit=12&${rq}`), api(`/api/top?kind=artists&limit=6&${rq}`),
     api(`/api/insights?${rq}`), api(`/api/clock?${rq}`),
-  ]);
+  ]), (d) => d[1].items.slice(0, 6));
   const c = ov.current, t1 = tt.items[0], a1 = ta.items[0];
   if (!t1) { STAGE().innerHTML = `<div class="p-empty">No listening in this period yet. Pick another one in the crate.</div>`; return; }
   const t1d = await api(t1.track_id ? `/api/track?id=${encodeURIComponent(t1.track_id)}` : `/api/track?name=${encodeURIComponent(t1.track_name)}&artist=${encodeURIComponent(t1.artist_name)}`);
@@ -339,7 +374,7 @@ async function renderLiner(opts = {}) {
   const titles = [`“${trunc(t1.track_name, 22)}” and Other Songs`, `${fmt(hours)} Hours with ${trunc(a1.artist_name, 18)}`,
                   `Music for ${DAYFULL[peakD].slice(0, -1)} Nights`, `The ${label} Sessions`, `Songs I Couldn't Skip`];
   const title = titles[Math.floor(rng(seed)() * titles.length)];
-  const cover = coverSVG(seed, { title, subtitle: label, data: hoursByHour });
+  const cover = coverSVG(seed, { title, subtitle: label, data: hoursByHour, imgs: tt.items.map(big) });
   const back = backSVG({ label, title, tracks: tt.items, artists: ta.items, hours, user: userName() });
   downloads.front = [cover, 1200, 1200, `encore-${label}-front.png`.replace(/\s+/g, "-")];
   downloads.back = [back, 1200, 1200, `encore-${label}-back.png`.replace(/\s+/g, "-")];
@@ -390,7 +425,7 @@ async function renderLiner(opts = {}) {
 /* ── Discography ── */
 async function renderDisco() {
   STAGE().innerHTML = loading("Shelving your eras…");
-  const { eras } = await api("/api/play/eras");
+  const { eras } = await settle(() => api("/api/play/eras"), (d) => d.eras.map((e) => e.anthem));
   if (!eras.length) { STAGE().innerHTML = `<div class="p-empty">Not enough history for eras yet. Your export will fill this shelf.</div>`; return; }
   const total = eras.reduce((s, e) => s + (e.to - e.from), 0);
   const yrs = (e) => { const a = MONTH(e.from), b = MONTH(e.to - 1); return a === b ? a : `${a} – ${b}`; };
@@ -398,7 +433,7 @@ async function renderDisco() {
     <div class="p-kicker">Discography</div><h1>${eras.length} eras of you</h1>
     <p class="say" style="color:rgba(242,232,213,.6);margin:0">Each record is a stretch of time defined by the artist you leaned on hardest compared with your usual mix.</p>
     <div class="shelf" id="shelf">${eras.map((e, i) => `
-      <button class="sleeve" data-era="${i}"><div class="sl">${vinylHTML(e.anthem && e.anthem.image, e.artist)}${coverSVG("era" + e.artist + e.from, { title: e.title, subtitle: new Date(e.from * 1000).getFullYear() + " · " + e.season })}</div>
+      <button class="sleeve" data-era="${i}"><div class="sl">${vinylHTML(e.anthem && e.anthem.image, e.artist)}${coverSVG("era" + e.artist + e.from, { title: e.title, imgs: [big(e.anthem)], subtitle: new Date(e.from * 1000).getFullYear() + " · " + e.season })}</div>
       <div class="yr">${yrs(e)}</div><h3>${esc(e.title)}</h3></button>`).join("")}</div>
     <div class="ribbon">${eras.map((e, i) => `<div data-era="${i}" title="${esc(e.title)}" style="flex:${e.to - e.from};background:${pal("era" + e.artist + e.from).a}"></div>`).join("")}</div>
     <div id="eraDetail"></div></div>`;
@@ -617,6 +652,7 @@ function cardSVG(p, label) {
     ${stat(54, "RUNTIME", fmt(p.hours) + " h")}${stat(220, "STREAMS", fmt(p.plays))}${stat(386, "ARTISTS", fmt(p.artists))}${stat(552, "PEAK HOUR", p.peak_hour == null ? "—" : hourLabel(p.peak_hour))}
     <text x="54" y="882" font-family="${SANS}" font-size="12" letter-spacing="2" fill="${c.cream}" fill-opacity=".5">SIGNATURE ARTIST</text>
     <text x="54" y="910" font-family="${SERIF}" font-size="24" fill="${c.cream}">${esc(trunc(p.top_artist || "—", 30))}</text>
+    ${p.move ? `<image href="${esc(p.move)}" x="586" y="866" width="110" height="110" preserveAspectRatio="xMidYMid slice"/>` : ""}
     <text x="54" y="950" font-family="${SANS}" font-size="12" letter-spacing="2" fill="${c.cream}" fill-opacity=".5">SIGNATURE MOVE</text>
     <text x="54" y="978" font-family="${SERIF}" font-size="24" fill="${c.cream}">${esc(obs)}</text>
     <text x="696" y="1006" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="22" fill="${c.cream}" fill-opacity=".8">encore</text>
@@ -627,7 +663,9 @@ async function renderCard() {
   STAGE().innerHTML = loading("Printing your card…");
   const p = await api(`/api/play/profile?${rangeQS(P.range)}`);
   if (p.empty) { STAGE().innerHTML = `<div class="p-empty">No listening in this period. ${rangeChips()}</div>`; return; }
-  const label = rangeLabel(P.range), svg = cardSVG(p, label);
+  const label = rangeLabel(P.range);
+  if (p.obsession) { const q = new URLSearchParams({ name: p.obsession.track_name, artist: p.obsession.artist_name }); p.move = big(await settle(() => api("/api/track?" + q), (d) => [d])); }
+  const svg = cardSVG(p, label);
   setTimeout(() => Snd.reveal(p.name), 150);
   downloads.card = [svg, 1500, 2100, `encore-listener-card-${label}.png`.replace(/\s+/g, "-")];
   const rows = AXES.filter(([k]) => p.axes[k] != null).sort((a, b) => p.axes[b[0]] - p.axes[a[0]]);
@@ -657,7 +695,7 @@ const shiftDate = (iso, kind, n) => { const d = new Date(iso + "T00:00:00"); if 
 const pctVs = (a, b) => (b ? Math.round(((a - b) / b) * 100) : null);
 
 /* 7-inch single sleeve: paper sleeve with a die-cut hole showing the record label */
-function singleSVG(seed, { date = "", a = "", b = "", artist = "", size = 600, cls = "cover" } = {}) {
+function singleSVG(seed, { date = "", a = "", b = "", artist = "", img = null, size = 600, cls = "cover" } = {}) {
   const p = pal(seed), r = rng(seed);
   const paper = ["#efe4cf", "#e9dcc3", "#f1e9da"][Math.floor(r() * 3)];
   const stripes = Array.from({ length: 7 }, (_, i) => `<rect x="0" y="${40 + i * 14}" width="600" height="6" fill="${p.a}" opacity="${0.9 - i * 0.11}"/>`).join("");
@@ -672,13 +710,14 @@ function singleSVG(seed, { date = "", a = "", b = "", artist = "", size = 600, c
       ${Array.from({ length: 12 }, (_, i) => `<circle cx="300" cy="330" r="${150 - i * 4}" fill="none" stroke="#2a2622" stroke-width="1"/>`).join("")}
       <circle cx="300" cy="330" r="100" fill="${p.a}"/>
       <circle cx="300" cy="330" r="100" fill="none" stroke="${p.ink}" stroke-opacity=".25" stroke-width="2"/>
-      <text text-anchor="middle" font-family="${SERIF}" font-size="20" fill="${p.ink}">${aLines.map((l, i) => `<tspan x="300" y="${(aLines.length > 1 ? 272 : 292) + i * 22}">${esc(l)}</tspan>`).join("")}</text>
+      ${img ? `<clipPath id="lab${hashHue(seed)}"><circle cx="300" cy="330" r="118"/></clipPath><g clip-path="url(#lab${hashHue(seed)})"><image href="${esc(img)}" x="182" y="212" width="236" height="236" preserveAspectRatio="xMidYMid slice"/></g><circle cx="300" cy="330" r="17" fill="${paper}"/>` : `<text text-anchor="middle" font-family="${SERIF}" font-size="20" fill="${p.ink}">${aLines.map((l, i) => `<tspan x="300" y="${(aLines.length > 1 ? 272 : 292) + i * 22}">${esc(l)}</tspan>`).join("")}</text>
       <text x="300" y="376" text-anchor="middle" font-family="${SANS}" font-size="11" letter-spacing="1.5" fill="${p.ink}" opacity=".75">${esc(trunc(artist, 26).toUpperCase())}</text>
       <circle cx="300" cy="330" r="17" fill="${paper}"/>
-      <text x="300" y="400" text-anchor="middle" font-family="${SANS}" font-size="10" font-weight="800" letter-spacing="2" fill="${p.ink}" opacity=".6">A · 45 RPM</text>
+      <text x="300" y="400" text-anchor="middle" font-family="${SANS}" font-size="10" font-weight="800" letter-spacing="2" fill="${p.ink}" opacity=".6">A · 45 RPM</text>`}
     </g>
-    <text x="40" y="548" font-family="${SANS}" font-size="12" font-weight="700" letter-spacing="3" fill="${p.ink}" opacity=".55">B-SIDE</text>
-    <text x="40" y="572" font-family="${SERIF}" font-size="20" fill="${p.ink}">${esc(bLines[0] || "—")}</text>
+    <text x="40" y="${b ? 524 : 572}" font-family="${SERIF}" font-size="22" fill="${p.ink}">${esc(trunc(a, 30))}</text>
+    ${b ? `<text x="40" y="548" font-family="${SANS}" font-size="11" font-weight="700" letter-spacing="3" fill="${p.ink}" opacity=".55">B-SIDE</text>
+    <text x="40" y="572" font-family="${SERIF}" font-size="20" fill="${p.ink}">${esc(bLines[0] || "—")}</text>` : ""}
     <text x="560" y="572" text-anchor="end" font-family="${SANS}" font-size="12" font-weight="800" letter-spacing="3" fill="${p.ink}" opacity=".55">DAILY SINGLE</text>
   </svg>`;
 }
@@ -691,8 +730,8 @@ async function renderRel() {
   const isToday = day0 && day0.date === r.today;
   const sleeve = (kind, x) => {
     const seed = kind + x.date, top = x.top || {};
-    const svg = kind === "day" ? singleSVG(seed, { date: x.label, a: top.track_name || "", artist: top.artist_name || "", b: "" })
-      : coverSVG(seed, { title: kind === "week" ? x.label.replace("Week of ", "Week of ") : x.label, subtitle: kind === "week" ? "EP" : "LP" });
+    const svg = kind === "day" ? singleSVG(seed, { date: x.label, a: top.track_name || "", artist: top.artist_name || "", b: "", img: big(top) })
+      : coverSVG(seed, { title: kind === "week" ? x.label.replace("Week of ", "Week of ") : x.label, subtitle: kind === "week" ? "EP" : "LP", imgs: [big(top)] });
     return `<button class="sleeve rel-${kind}" data-rel="${kind}" data-date="${x.date}" data-from="${x.from}" data-to="${x.to}" data-label="${esc(x.label)}">
       <div class="sl">${vinylHTML(top.image, seed)}${svg}</div>
       <div class="yr">${fmtMin(x.ms)} min · ${fmt(x.plays)} streams</div><h3>${esc(kind === "day" ? x.label.split(",")[0] + (x.date === r.today ? " (today)" : "") : x.label)}</h3>
@@ -702,9 +741,9 @@ async function renderRel() {
     <div class="p-kicker">New releases</div><h1>Fresh off the press.</h1>
     <p class="say" style="color:rgba(242,232,213,.6);margin:0 0 26px">Every day you listen gets pressed as a Single, every week as an EP, every month as an LP.</p>
     <div class="featured">
-      ${day0 ? `<button class="feat" data-rel="day" data-date="${day0.date}"><div class="feat-art">${singleSVG("day" + day0.date, { date: day0.label, a: (day0.top || {}).track_name || "", artist: (day0.top || {}).artist_name || "" })}</div>
+      ${day0 ? `<button class="feat" data-rel="day" data-date="${day0.date}"><div class="feat-art">${singleSVG("day" + day0.date, { date: day0.label, a: (day0.top || {}).track_name || "", artist: (day0.top || {}).artist_name || "", img: big(day0.top) })}</div>
         <div><div class="p-kicker">${isToday ? "Today's single" : "Latest single"}</div><h2>${esc((day0.top || {}).track_name || day0.label)}</h2><p>${esc(day0.label)} · ${fmtMin(day0.ms)} min</p></div></button>` : ""}
-      ${wk0 ? `<button class="feat" data-rel="week" data-date="${wk0.date}"><div class="feat-art">${coverSVG("week" + wk0.date, { title: wk0.label, subtitle: "EP" })}</div>
+      ${wk0 ? `<button class="feat" data-rel="week" data-date="${wk0.date}"><div class="feat-art">${coverSVG("week" + wk0.date, { title: wk0.label, subtitle: "EP", imgs: [big(wk0.top)] })}</div>
         <div><div class="p-kicker">This week's EP</div><h2>${esc(wk0.label)}</h2><p>${fmtMin(wk0.ms)} min so far</p></div></button>` : ""}
       ${r.on_this_day_years.length ? `<button class="feat otd" data-rel="otd"><div class="feat-art otd-stack">${r.on_this_day_years.slice(0, 3).map((y, i) => `<div class="vinyl" style="transform:translateX(${i * 18}%) rotate(${i * 25}deg)"><div class="label" style="background:${pal("otd" + y).a}"></div></div>`).join("")}</div>
         <div><div class="p-kicker">On this day</div><h2>${new Date().toLocaleDateString(undefined, { month: "long", day: "numeric" })}, ${r.on_this_day_years.length} year${r.on_this_day_years.length > 1 ? "s" : ""} back</h2><p>What you were playing in ${r.on_this_day_years.slice(0, 3).join(", ")}</p></div></button>` : ""}
@@ -732,14 +771,14 @@ function bindNav(sc) {
 
 async function renderSingle(opts = {}) {
   STAGE().innerHTML = loading("Cutting your single…");
-  const w = await api(`/api/play/wrap?kind=day${opts.date ? "&date=" + opts.date : ""}`);
+  const w = await settle(() => api(`/api/play/wrap?kind=day${opts.date ? "&date=" + opts.date : ""}`), (d) => [d.a_side, d.b_side]);
   if (w.empty) {
     STAGE().innerHTML = `<div class="p-empty"><div class="p-kicker">${esc(w.label)}</div><h2 class="serif" style="font-size:40px;font-weight:500;margin:10px 0">Silence. A rest is music too.</h2>
       <div class="p-actions" style="justify-content:center">${navButtons("day", w.date)}</div></div>`;
     bindNav(STAGE()); return;
   }
   const A = w.a_side, B = w.b_side, seed = "day" + w.date, vs = pctVs(w.ms, w.prev.ms);
-  const svg = singleSVG(seed, { date: w.label, a: A.track_name, artist: A.artist_name, b: B ? B.track_name : "" });
+  const svg = singleSVG(seed, { date: w.label, a: A.track_name, artist: A.artist_name, b: B ? B.track_name : "", img: big(A) });
   downloads.single = [svg, 1200, 1200, `encore-single-${w.date}.png`];
   const hourBars = w.hours.map((v) => `<i style="height:${Math.max(2, (v / Math.max(...w.hours)) * 100)}%"></i>`).join("");
   const scenes = [
@@ -769,14 +808,14 @@ function epTitle(w) {
 }
 async function renderEP(opts = {}) {
   STAGE().innerHTML = loading("Pressing your EP…");
-  const w = await api(`/api/play/wrap?kind=week${opts.date ? "&date=" + opts.date : ""}`);
+  const w = await settle(() => api(`/api/play/wrap?kind=week${opts.date ? "&date=" + opts.date : ""}`), (d) => d.top_tracks || []);
   if (w.empty) {
     STAGE().innerHTML = `<div class="p-empty"><div class="p-kicker">${esc(w.label)}</div><h2 class="serif" style="font-size:40px;font-weight:500;margin:10px 0">A quiet week. Nothing pressed.</h2>
       <div class="p-actions" style="justify-content:center">${navButtons("week", w.date)}</div></div>`;
     bindNav(STAGE()); return;
   }
   const seed = "week" + w.date, title = epTitle(w), vs = pctVs(w.ms, w.prev.ms), head = w.top_artists[0];
-  const cover = coverSVG(seed, { title, subtitle: "EP · " + w.label.replace("Week of ", "") });
+  const cover = coverSVG(seed, { title, subtitle: "EP · " + w.label.replace("Week of ", ""), imgs: w.top_tracks.map(big) });
   const back = backSVG({ label: w.label, title, tracks: w.top_tracks.slice(0, 5), artists: w.top_artists, hours: w.ms / 3.6e6, user: userName() });
   downloads.epf = [cover, 1200, 1200, `encore-ep-${w.date}-front.png`];
   downloads.epb = [back, 1200, 1200, `encore-ep-${w.date}-back.png`];
@@ -1076,6 +1115,91 @@ async function renderUG() {
     ${rangeChips()}
     <div class="p-actions">${dlButton("ug", "Save card")}<button class="p-cta ghost" data-game="hub">Back to the crate</button></div>
   </div></div>`;
+}
+
+/* ── The Box Set: a whole year as a story, with a poster to share ── */
+const big = (x) => (x && (x.image_lg || x.image)) || null;
+const uniq = (a) => [...new Set(a.filter(Boolean))];
+// Covers are looked up in the background the first time, so give them a moment before drawing with them.
+async function settle(load, items) {
+  let d = await load();
+  for (const wait of (S.status || {}).demo ? [] : [1200, 2400]) {
+    if (!items(d).some((x) => x && x.track_id && !x.image)) break;
+    await sleep(wait); d = await load();
+  }
+  return d;
+}
+const pic = (url, seed, cls = "") => `<div class="pic ${cls}" style="${artStyle(url, seed)}">${url ? "" : esc(initials(seed))}</div>`;
+const albumOf = (al) => al.items.find((a) => a.songs >= 4);   // one you played through, not a hit single with a B-side
+const MON = (ts) => new Date(ts * 1000).toLocaleDateString(undefined, { month: "short" });
+
+function posterSVG({ title, covers, songs, artists, mins, streams, find }) {
+  const p = pal("box" + title), n = covers.length >= 9 ? 3 : covers.length >= 4 ? 2 : 1, sz = 1080 / n;
+  const tiles = covers.slice(0, n * n).map((u, i) => `<image href="${esc(u)}" x="${(i % n) * sz}" y="${Math.floor(i / n) * sz}" width="${sz}" height="${sz}" preserveAspectRatio="xMidYMid slice"/>`).join("");
+  const list = (head, rows, x) => `<text x="${x}" y="1330" font-family="${SANS}" font-size="22" font-weight="800" letter-spacing="5" fill="${p.a}">${head}</text>
+    ${rows.slice(0, 5).map((r, i) => `<text x="${x}" y="${1388 + i * 56}" font-family="${SERIF}" font-size="34" fill="#f2e8d5"><tspan fill-opacity=".45">${i + 1}</tspan>  ${esc(trunc(r, 22))}</text>`).join("")}`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920">
+    <defs><linearGradient id="boxfade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0f0d0c" stop-opacity="0"/><stop offset="1" stop-color="#0f0d0c"/></linearGradient></defs>
+    <rect width="1080" height="1920" fill="#0f0d0c"/><rect width="1080" height="1080" fill="${p.b}"/>${tiles}
+    <rect y="560" width="1080" height="522" fill="url(#boxfade)"/>
+    <text x="64" y="1120" font-family="${SERIF}" font-size="230" letter-spacing="-10" fill="#f2e8d5">${esc(title)}</text>
+    <text x="64" y="1204" font-family="${SERIF}" font-style="italic" font-size="44" fill="#f2e8d5" fill-opacity=".85">${fmt(mins)} minutes, ${fmt(streams)} plays</text>
+    <line x1="64" x2="1016" y1="1256" y2="1256" stroke="#f2e8d5" stroke-opacity=".2"/>
+    ${list("SONGS", songs, 64)}${list("ARTISTS", artists, 560)}
+    ${find ? `<text x="64" y="1740" font-family="${SERIF}" font-size="34" fill="#f2e8d5" fill-opacity=".8">Best find: ${esc(trunc(find, 34))}</text>` : ""}
+    <text x="64" y="1846" font-family="${SANS}" font-size="22" letter-spacing="4" fill="#f2e8d5" fill-opacity=".5">${esc(trunc(userName(), 26).toUpperCase())}</text>
+    <text x="1016" y="1850" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="50" fill="#f2e8d5">encore</text></svg>`;
+}
+
+async function renderBox(opts = {}) {
+  STAGE().innerHTML = loading("Packing your box set…");
+  const year = opts.year || +(String(P.range).match(/^year:(\d+)/) || [])[1] || Math.max(...P.years.map((y) => y.year)), rq = "range=year:" + year;
+  const [ov, tt, ta, al, ins, rel, er, tl] = await settle(() => Promise.all([api(`/api/overview?${rq}`), api(`/api/top?kind=tracks&limit=30&${rq}`), api(`/api/top?kind=artists&limit=6&${rq}`),
+    api(`/api/top?kind=albums&limit=40&${rq}`), api(`/api/insights?${rq}`), api("/api/play/releases"), api("/api/play/eras"), api(`/api/timeline?bucket=day&${rq}`)]),
+    (d) => [...d[1].items, albumOf(d[3]), ...d[5].months.map((m) => m.top), ...d[6].eras.map((e) => e.anthem)]);
+  const c = ov.current, songs = tt.items, t1 = songs[0];
+  const pick = `<div class="p-ranges" style="justify-content:center">${P.years.slice().reverse().map((y) => `<button data-box="${y.year}" class="${y.year === year ? "on" : ""}">${y.year}</button>`).join("")}</div>`;
+  const bindYears = (el) => $$("[data-box]", el).forEach((b) => (b.onclick = () => show("box", { year: +b.dataset.box })));
+  if (!t1) { STAGE().innerHTML = `<div class="p-empty">No listening in ${year}.${pick}</div>`; bindYears(STAGE()); return; }
+  const from = new Date(year, 0, 1) / 1000, to = new Date(year + 1, 0, 1) / 1000, now = Date.now() / 1000, open = now < to;
+  const mins = c.ms / 60000, seed = "box" + year, covers = uniq(songs.map(big)), artists = ta.items, a1 = artists[0];
+  const months = rel.months.filter((m) => m.from >= from - 86400 && m.from < to && m.top).sort((a, b) => a.from - b.from);
+  const eras = er.eras.filter((e) => e.to > from && e.from < to), obs = ins.obsessions, ob = obs[0], finds = ins.discoveries;
+  const day = tl.points.reduce((a, b) => (b.ms > a.ms ? b : a)), dw = await api(`/api/play/wrap?kind=day&date=${day.k}`);
+  const lost = ins.forgotten.find((x) => x.last_ts >= from && x.last_ts < to), album = albumOf(al);
+  const poster = posterSVG({ title: String(year), covers, songs: songs.map((x) => x.track_name), artists: artists.map((x) => x.artist_name), mins, streams: c.streams, find: finds[0] && finds[0].artist_name });
+  downloads.box = [poster, 1080, 1920, `encore-${year}-box-set.png`];
+  const row = (x, i, right, sub) => `<div class="p-row" style="animation:sceneIn .5s ${i * 110}ms backwards"><span class="n">${i + 1}</span>${art(x.image, x.track_name || x.artist_name, x.track_name ? "" : "round")}<div style="min-width:0;text-align:left"><div class="t1">${esc(x.track_name || x.artist_name)}</div><div class="t2">${sub}</div></div><span class="t2">${right}</span></div>`;
+  const scenes = [
+    { dur: 3200, html: `<div class="pressing">${vinylHTML(big(t1), seed, "spin")}<div class="p-kicker">Packing your ${year} box set</div></div>` },
+    { sound: "reveal", seed, html: `<div class="two box-open"><div class="wall">${covers.slice(0, 25).map((u, i) => `<i style="background-image:url('${esc(u)}');animation-delay:${i * 45}ms"></i>`).join("")}</div>
+      <div><div class="p-kicker">A box set by ${esc(userName())}</div><h2 class="big">${year}${open ? "<em> so far</em>" : ""}</h2><div class="say">${fmt(c.tracks)} songs by ${fmt(c.artists)} artists. ${eras.length > 1 ? `${eras.length} eras. ` : ""}Here's how it went.</div></div></div>` },
+    { html: `<div class="p-kicker">Total runtime</div><div class="counter"><span id="cnt">0</span><small>minutes</small></div>
+      <div class="say" style="margin-top:14px">That's <b>${(c.ms / 8.64e7).toFixed(0)} full days</b> of music, or <b>${fmt(mins / Math.max(1, c.days))} minutes</b> on every day you listened. You played something on <b>${fmt(c.days)}</b> days, with a run of <b>${fmt(c.longest_streak)}</b> in a row.</div>`,
+      after: (sc) => countUp($("#cnt", sc), mins) },
+  ];
+  if (months.length > 1) scenes.push({ dur: 14000, html: `<div class="p-kicker">${months.length} discs</div><h2 class="big mid">Your number one, every month.</h2>
+      <div class="discs">${months.map((m, i) => `<div style="animation:sceneIn .5s ${i * 90}ms backwards">${pic(big(m.top), m.top.track_name)}<b>${MON(m.from + 43200)}</b><span>${esc(m.top.track_name)}</span></div>`).join("")}</div>` });
+  scenes.push({ sound: "reveal", seed: t1.track_name, html: `<div class="track-one">${pic(big(t1), t1.track_name, "hero")}<div><div class="p-kicker">Song of the year</div><h2 class="big">${esc(t1.track_name)}</h2>
+      <div class="say">by <b>${esc(t1.artist_name)}</b>. You played it <b>${fmt(t1.plays)} times</b>, ${fmtHours(t1.ms)} in all.</div></div></div>` });
+  if (songs.length > 4) scenes.push({ html: `<div class="p-kicker">The hits</div><h2 class="big mid">Five you wore out.</h2><div class="ep-list">${songs.slice(0, 5).map((x, i) => row(x, i, `×${fmt(x.plays)}`, esc(x.artist_name))).join("")}</div>` });
+  scenes.push({ html: `<div class="two"><div>${art(a1.image, a1.artist_name, "round headliner")}</div><div><div class="p-kicker">Headliner</div><h2 class="big mid">${esc(a1.artist_name)}</h2><div class="say"><b>${fmt(a1.plays)} plays</b> across ${fmt(a1.tracks)} songs.</div>
+      <div class="ep-list">${artists.slice(1, 5).map((x, i) => row(x, i + 1, fmt(x.plays), `${fmt(x.tracks)} songs`)).join("")}</div></div></div>` });
+  if (ob && ob.peak > 9) scenes.push({ html: `<div class="track-one">${pic(big(ob), ob.track_name, "hero")}<div><div class="p-kicker">Biggest obsession</div><h2 class="big mid">${fmt(ob.peak)} plays. One week.</h2>
+      <div class="say"><b>${esc(ob.track_name)}</b> by ${esc(ob.artist_name)}, the week of ${dateFmt(ob.start_ts, { month: "long", day: "numeric" })}. That's about <b>${fmt(ob.peak / 7)} a day</b>.${obs[1] && obs[1].peak > 9 ? ` Next worst: ${esc(obs[1].track_name)}, ${fmt(obs[1].peak)} in a week.` : ""}</div></div></div>` });
+  if (dw.a_side) scenes.push({ html: `<div class="track-one">${pic(big(dw.a_side), dw.a_side.track_name, "hero")}<div><div class="p-kicker">Longest day</div><h2 class="big mid">${new Date(day.k + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</h2>
+      <div class="say"><b>${(day.ms / 3.6e6).toFixed(1)} hours</b> of music in one day. ${dw.a_side.plays > 1 ? `Mostly <b>${esc(dw.a_side.track_name)}</b>, ${fmt(dw.a_side.plays)} times.` : `${fmt(dw.plays)} different plays.`}</div></div></div>` });
+  if (finds.length) scenes.push({ html: `<div class="p-kicker">Best finds</div><h2 class="big mid">New to you in ${year}.</h2><div class="say">Artists you hadn't played before, and then couldn't stop.</div>
+      <div class="signings">${finds.slice(0, 6).map((a, i) => `<div class="signing" style="animation-delay:${i * 110}ms">${art(a.image, a.artist_name, "round")}<b>${esc(a.artist_name)}</b><span>since ${dateFmt(a.first_ts, { month: "short", day: "numeric" })} · ${fmt(a.plays)} plays</span></div>`).join("")}</div>` });
+  if (album) scenes.push({ html: `<div class="track-one">${pic(big(album), album.album_name, "hero")}<div><div class="p-kicker">Album of the year</div><h2 class="big mid">${esc(album.album_name)}</h2><div class="say">by <b>${esc(album.artist_name)}</b>. <b>${fmt(album.plays)} plays</b> across ${fmt(album.songs)} of its songs.</div></div></div>` });
+  if (eras.length > 1) scenes.push({ dur: 12000, html: `<div class="p-kicker">The eras</div><h2 class="big mid">You were ${eras.length} different people.</h2>
+      <div class="discs">${eras.map((e, i) => `<div style="animation:sceneIn .5s ${i * 90}ms backwards">${pic(big(e.anthem), e.artist)}<b>${MON(Math.max(e.from, from) + 43200)}</b><span>${esc(e.artist)}</span></div>`).join("")}</div>` });
+  if (lost) scenes.push({ html: `<div class="hidden-track"><div class="p-kicker">The one that got away</div><h2 class="big mid">${esc(lost.track_name)}</h2>${art(big(lost), lost.track_name)}
+      <div class="say">by ${esc(lost.artist_name)}. <b>${fmt(lost.plays)} plays</b>, then nothing since ${dateFmt(lost.last_ts, { month: "long", day: "numeric" })}.</div></div>` });
+  scenes.push({ sound: "reveal", seed: seed + "end", html: `<div class="box-end"><div class="poster">${poster}</div><div><div class="p-kicker">That's a wrap</div><h2 class="big mid">${year}, in a box.</h2>
+      <div class="p-actions">${dlButton("box", "Save poster").replace(" ghost", "")}<button class="p-cta ghost" data-again>↺ Play it again</button><button class="p-cta ghost" data-game="hub">Back to the crate</button></div>${P.years.length > 1 ? `<div style="margin-top:22px">${pick.replace(";justify-content:center", "").replace("justify-content:center", "")}</div>` : ""}</div></div>`,
+    after: (sc) => { bindYears(sc); $("[data-again]", sc).onclick = () => show("box", { year }); } });
+  runStory(scenes);
 }
 
 /* ── wiring ── */

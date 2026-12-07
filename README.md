@@ -28,6 +28,7 @@ Spotify's live feed doesn't reliably include **offline listening**. The *Going o
 **Dashboard**: now playing, any time range (including a *Wrapped* window, Jan 1 to Nov 15), top artists, tracks and albums, listening over time, a weekday × hour heatmap, a daily calendar, insights (discoveries, on repeat, forgotten favourites, ride-or-die artists, skip habits, devices), artist and track pages, ⌘K search, and *Fresh pressings* (today's Single, this week's EP, On this day).
 
 **Play** (▶ at the top), with its own sound (♪ to mute):
+- **The Box Set**: a whole year as a story (number one every month, song, artist and album of the year, biggest obsession, longest day, best finds, eras), ending in a poster to share.
 - **New Releases**: every day is a 7-inch **Single**, every week an **EP**, and every month an **LP**. There's also **On this day**.
 - **Liner Notes**: any period pressed to vinyl, as a story, ending with front and back covers to save.
 - **Discography**: your listening eras, shelved as albums.
