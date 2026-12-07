@@ -198,7 +198,7 @@ function renderStats({ current: c, previous: p }) {
     <div class="stat"><div class="label">Artists</div><div class="value">${fmt(c.artists)}</div>${d(c.artists, p.artists)}</div>
     <div class="stat"><div class="label">Daily average</div><div class="value">${fmt(perDay)}<span class="unit">min</span></div><div class="delta">${fmt(Math.min(c.days, c.span_days))} of ${fmt(c.span_days)} days active</div></div>
     <div class="stat"><div class="label">Current streak</div><div class="value">${fmt(c.current_streak)}<span class="unit">days</span></div><div class="delta">best here: ${fmt(c.longest_streak)} days</div></div>
-    <div class="stat"><div class="label">Skip rate</div><div class="value">${c.skip_base ? Math.round((c.skips / c.skip_base) * 100) + "<span class='unit'>%</span>" : "—"}</div><div class="delta">${c.skip_base ? "of " + fmt(c.skip_base) + " plays" : "needs your export"}</div></div>`;
+    <div class="stat"><div class="label">Skip rate</div><div class="value">${c.skip_base ? Math.round((c.skips / c.skip_base) * 100) + "<span class='unit'>%</span>" : "—"}</div><div class="delta">${c.skip_base ? "of " + fmt(c.skip_base) + " plays" : "needs extended history"}</div></div>`;
 }
 
 let nowTimer = null;
@@ -295,7 +295,7 @@ function renderAlbums(items) {
     <div class="album" data-artist-open="${esc(a.artist_name)}" title="${esc(a.album_name)}">
       <div class="cover" style="${artStyle(a.image_lg || a.image, a.album_name)}">${a.image ? "" : esc(initials(a.album_name))}<span class="badge">#${i + 1}</span></div>
       <div class="t1">${esc(a.album_name)}</div><div class="t2">${esc(a.artist_name)} · ${fmt(a.plays)} streams</div>
-    </div>`).join("") : `<div class="empty">No albums in this range.</div>`;
+    </div>`).join("") : `<div class="empty">No albums with two or more songs played in this range.</div>`;
 }
 
 function renderClock(grid) {
@@ -318,11 +318,11 @@ function renderSide(ins) {
   $("#platforms").innerHTML = pl.length ? pl.slice(0, 5).map((p) => `
     <div class="hbar"><div class="hbar-top"><span>${esc(p.name)}</span><span>${Math.round((p.ms / tot) * 100)}% · ${fmtHours(p.ms)}</span></div>
     <div class="track"><i style="width:${(p.ms / pl[0].ms) * 100}%"></i></div></div>`).join("")
-    : `<div class="empty">Device data comes from your Spotify export — import it to see this.</div>`;
+    : `<div class="empty">Devices come from Spotify's Extended streaming history. Import it to see this.</div>`;
   const list = (rows) => rows.length ? rows.map((r) => `<div class="skiprow" data-artist-open="${esc(r.artist_name)}"><span>${esc(r.artist_name)}</span><span>${Math.round(r.rate * 100)}%</span></div>`).join("") : `<div class="empty" style="padding:4px 0">—</div>`;
   $("#skips").innerHTML = ins.never_skip.length || ins.most_skipped.length
     ? `<div class="skipgrid"><div><h4>Rarely skipped</h4>${list(ins.never_skip)}</div><div><h4>Often skipped</h4>${list(ins.most_skipped)}</div></div>`
-    : `<div class="empty">Skip data comes from your Spotify export.</div>`;
+    : `<div class="empty">Skips come from Spotify's Extended streaming history.</div>`;
 }
 
 function renderCalendar(series) {
@@ -578,7 +578,7 @@ async function openArtist(name) {
         <div class="kpi"><div class="label">Lifetime listening</div><div class="value">${fmtHours(a.total.ms)}</div></div>
         <div class="kpi"><div class="label">In this range</div><div class="value">${fmt(a.in_range.plays)}</div></div>
       </div>
-      ${a.first ? `<div class="firstlisten">You first heard <b>${esc(a.name)}</b> on <b>${dateFmt(a.first.ts, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b> with “${esc(a.first.track_name)}” — ${fmt(daysAgo)} days ago. Last played ${ago(a.total.last_ts)}.</div>` : ""}
+      ${a.first ? `<div class="firstlisten">${!a.first.sure ? `You were already playing <b>${esc(a.name)}</b> when your history here begins. Last played ${ago(a.total.last_ts)}.` : `You first heard <b>${esc(a.name)}</b> on <b>${dateFmt(a.first.ts, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b> with “${esc(a.first.track_name)}”, ${fmt(daysAgo)} days ago. Last played ${ago(a.total.last_ts)}.`}</div>` : ""}
       <div><h3>Your history with ${esc(a.name)}</h3><div class="d-chart" id="dchart"></div></div>
       <div><h3>Your top tracks · ${fmt(a.total.tracks)} played</h3>
         ${a.tracks.map((t, i) => `<div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}"><div class="rank">${i + 1}</div>${art(t.image, t.track_name)}<div style="min-width:0"><div class="t1">${esc(t.track_name)}</div><div class="t2">since ${dateFmt(t.first_ts, { month: "short", year: "numeric" })}</div></div><div class="metric"><div class="m1">${fmt(t.plays)}</div><div class="m2">${fmtMin(t.ms)} min</div></div></div>`).join("")}
@@ -601,7 +601,7 @@ async function openTrack(id, name, artist) {
         <div class="kpi"><div class="label">Time listened</div><div class="value">${fmtHours(t.ms)}</div></div>
         <div class="kpi"><div class="label">Skip rate</div><div class="value">${t.skip_rate == null ? "—" : Math.round(t.skip_rate * 100) + "%"}</div></div>
       </div>
-      <div class="firstlisten">First played <b>${dateFmt(t.first_ts, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b>. Most recently ${ago(t.last_ts)}.</div>
+      <div class="firstlisten">${t.first_sure ? `First played <b>${dateFmt(t.first_ts, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b>.` : "Already in rotation when your history here begins."} Most recently ${ago(t.last_ts)}.</div>
       <div><h3>Plays over time</h3><div class="d-chart" id="dchart"></div></div>
       ${t.track_id && !t.track_id.startsWith("demo") ? `<a class="btn" href="https://open.spotify.com/track/${esc(t.track_id)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : ""}
     </div>`);
@@ -787,7 +787,10 @@ function showSetup(st) {
 async function importFiles(files) {
   files = [...files].filter((f) => /\.(zip|json|csv)$/i.test(f.name));
   if (!files.length) return toast("Drop a Spotify or Apple Music .zip, .json or .csv file");
-  let tot = { added: 0, merged: 0, dup: 0, files: 0 };
+  let tot = { added: 0, merged: 0, dup: 0, files: 0, filled: 0 };
+  // history first, then the library and playlists that fill in its albums and covers
+  const late = (f) => /^(YourLibrary|Playlist\d*)\.json$/.test(f.name);
+  files.sort((a, b) => late(a) - late(b));
   for (const [i, f] of files.entries()) {
     toast(`Importing ${f.name} (${i + 1}/${files.length})…`, 60000);
     try {
@@ -795,7 +798,7 @@ async function importFiles(files) {
       for (const k in tot) tot[k] += r[k] || 0;
     } catch (e) { toast(`${f.name}: ${e.message}`, 6000); return; }
   }
-  toast(tot.files ? `Imported ${fmt(tot.added)} new plays from ${tot.files} file(s)` + (tot.merged ? `, upgraded ${fmt(tot.merged)} live plays` : "") + (tot.dup ? `, skipped ${fmt(tot.dup)} duplicates` : "") : "No Spotify or Apple Music listening history found in that file", 7000);
+  toast(tot.files ? `Imported ${fmt(tot.added)} new plays from ${tot.files} file(s)` + (tot.merged ? `, upgraded ${fmt(tot.merged)} live plays` : "") + (tot.dup ? `, skipped ${fmt(tot.dup)} duplicates` : "") + (tot.filled ? `, matched albums and covers for ${fmt(tot.filled)} plays` : "") : "No Spotify or Apple Music listening history found in that file", 7000);
   $("#setup").hidden = true;
   loadAll(); await pollStatus();
   const pend = localStorage.getItem("encorePendingDuet");
