@@ -48,7 +48,7 @@ Spotify's live feed doesn't reliably include **offline listening**. The *Going o
 | ListenBrainz | Plays Spotify reports, collected even when encore is closed; free, no cap | Profiles are public on ListenBrainz |
 | encore backup (*menu → Back up my data*) | Moves your plays between devices and versions | Keeps each play's source |
 
-Overlaps are matched play by play: a play is the same play only if the timestamps match (to the second for live and ListenBrainz data, within 2 minutes for minute-precision files), so looped songs are never collapsed. A "stream" is 30+ seconds, the same rule Spotify and stats.fm use.
+Overlaps are matched one play to one play, so looped songs are never collapsed: live and ListenBrainz plays by exact time, and Account data plays by the minute they ended in. A song is identified by title and artist (ignoring capitals, "(feat. …)" and which release it came from), because some sources have no Spotify IDs. A "stream" is 30+ seconds, the same rule Spotify and stats.fm use.
 
 ## Privacy and security
 
