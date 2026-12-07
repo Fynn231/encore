@@ -21,6 +21,8 @@ import json
 import os
 import random
 import secrets
+import shutil
+import subprocess
 import sqlite3
 import sys
 import threading
@@ -712,14 +714,34 @@ def run_enrichment():
         time.sleep(0.15)
 
 
+# ── background device sync: the encryption lives in static/sync.js, so Node runs it (see sync/mac-sync.js) ──
+NODE = shutil.which("node") or next((p for p in ("/opt/homebrew/bin/node", "/usr/local/bin/node") if os.path.exists(p)), None)
+sync_due = threading.Event()
+
+
+def run_device_sync():
+    try:
+        r = subprocess.run([NODE, os.path.join(ROOT, "sync", "mac-sync.js")], capture_output=True, text=True, timeout=240,
+                           env={**os.environ, "ENCORE_PORT": str(PORT)})
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
+        out = {"error": "Background sync didn't finish. It needs Node 20 or newer."}
+    if not out.get("skipped"):
+        meta_set("devsync", {"at": int(time.time()), **out})
+
+
 def worker():
-    last_poll = last_lb = 0
+    last_poll = last_lb = last_dev = 0
     while True:
         try:
             if not DEMO and (read_json(CONFIG_PATH, {}) or {}).get("listenbrainz_user") and (
                     time.time() - last_lb >= 600 or meta_get("lb_backfill")) and time.time() - last_lb >= 30:
                 last_lb = time.time()
                 sync_lb()
+            if not DEMO and NODE and (read_json(CONFIG_PATH, {}) or {}).get("sync_code") and (time.time() - last_dev >= 600 or sync_due.is_set()):
+                sync_due.clear()
+                last_dev = time.time()
+                run_device_sync()
             if not DEMO and sp.connected() and sp.client_id:
                 if time.time() - last_poll >= POLL_SECONDS or sync_now.is_set():
                     sync_now.clear()
@@ -1671,6 +1693,7 @@ ROUTES = {
     "/api/clock": api_clock, "/api/calendar": api_calendar, "/api/recent": api_recent, "/api/years": api_years,
     "/api/insights": api_insights, "/api/artist": api_artist, "/api/track": api_track, "/api/search": api_search,
     "/api/offline": lambda q: {"sessions": offline_sessions()},
+    "/api/devsync": lambda q: {"background": bool(NODE), "on": bool((read_json(CONFIG_PATH, {}) or {}).get("sync_code")), "last": meta_get("devsync")},
     "/api/now": api_now, "/api/play/eras": api_play_eras, "/api/play/firsts": api_play_firsts,
     "/api/play/profile": api_play_profile, "/api/play/wrap": api_play_wrap, "/api/play/releases": api_play_releases,
     "/api/play/onthisday": api_play_onthisday,
@@ -1761,7 +1784,7 @@ class Handler(BaseHTTPRequestHandler):
                 cid = (json.loads(body or b"{}").get("client_id") or "").strip()
                 if not cid.isalnum() or len(cid) < 20:
                     return self.send(400, {"error": "That doesn't look like a Spotify Client ID (32 letters/numbers)."})
-                write_json(CONFIG_PATH, {"client_id": cid})
+                write_json(CONFIG_PATH, {**(read_json(CONFIG_PATH, {}) or {}), "client_id": cid})
                 return self.send(200, {"ok": True})
             if u.path == "/api/import":
                 name = urllib.parse.parse_qs(u.query).get("name", ["upload.json"])[0]
@@ -1791,6 +1814,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, offline_add(o))
                 except ValueError as e:
                     return self.send(400, {"error": str(e)})
+            if u.path == "/api/devsync":
+                code = json.loads(body or b"{}").get("code")
+                cfg = read_json(CONFIG_PATH, {}) or {}
+                if code is not None and not re.match(r"^[A-Z2-9-]{26,40}$", str(code)):
+                    return self.send(400, {"error": "bad sync code"})
+                if code != cfg.get("sync_code"):
+                    cfg.pop("sync_code", None)
+                    if code:
+                        cfg["sync_code"] = code
+                        sync_due.set()
+                    write_json(CONFIG_PATH, cfg)
+                    meta_set("devsync", None)
+                return self.send(200, {"ok": True})
             if u.path == "/api/sync":
                 sync_now.set()
                 return self.send(200, {"ok": True})

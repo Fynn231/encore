@@ -24,7 +24,7 @@ git commit -am "Turn on device sync" && ./publish.sh
 
 ## Limits
 
-- A device syncs when encore is open (on open, then every 10 minutes). The Mac version only syncs while its dashboard
-  is open in a browser, although it keeps collecting plays either way.
+- A phone or laptop syncs when encore is open (on open, then every 10 minutes). The Mac version also syncs every 10
+  minutes with the dashboard closed, if Node 20+ is installed (`mac-sync.js`; the code is kept in `data/config.json`).
 - Spotify logins aren't synced.
 - Deleting data on one device doesn't delete it elsewhere (removed offline sessions are the exception).
