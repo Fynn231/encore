@@ -19,7 +19,9 @@ Spotify setup (first run walks you through it): create an app at <https://develo
 
 Spotify's live feed only covers your last 50 plays, so encore only sees what happens while it's running. Two ways to fill the gaps:
 - **Your Spotify export** (everything since day one): request **Extended streaming history** at <https://www.spotify.com/account/privacy/>, then drag the zip onto the dashboard or run `python3 server.py import ~/Downloads/my_spotify_data.zip`.
-- **ListenBrainz** (optional, ongoing): connect Spotify to a free ListenBrainz account, then *menu → Connect ListenBrainz*. It records plays around the clock, and encore pulls them in every 10 minutes.
+- **ListenBrainz** (optional, ongoing): connect Spotify to a free ListenBrainz account, then *menu → Connect ListenBrainz*. It keeps collecting the plays Spotify reports while your Mac is off, and encore pulls them in every 10 minutes.
+
+Spotify's live feed doesn't reliably include **offline listening**. The *Going offline* button logs the time (not the songs): it counts in minutes, charts and streaks, minus any plays encore does have for that window, until a Spotify export covers it. Play mode's Singles and EPs don't include it.
 
 ## What's in it
 
@@ -43,7 +45,7 @@ Spotify's live feed only covers your last 50 plays, so encore only sees what hap
 | Spotify "Account data" export | About a year, minute precision | Merged with the extended history without duplicates |
 | Apple Music (privacy.apple.com → Apple Media Services information) | Every play with skips, or daily totals in simpler exports | Drop the zip in as-is |
 | Spotify live connect | Recent plays and Spotify's own top lists | Mac: you. Friends version: up to 5 invited people |
-| ListenBrainz | Plays recorded around the clock, for anyone, free | Profiles are public on ListenBrainz |
+| ListenBrainz | Plays Spotify reports, collected even when encore is closed; free, no cap | Profiles are public on ListenBrainz |
 | encore backup (*menu → Back up my data*) | Moves your plays between devices and versions | Keeps each play's source |
 
 Overlaps are matched play by play: a play is the same play only if the timestamps match (to the second for live and ListenBrainz data, within 2 minutes for minute-precision files), so looped songs are never collapsed. A "stream" is 30+ seconds, the same rule Spotify and stats.fm use.

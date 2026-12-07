@@ -25,7 +25,7 @@ While they wait, **Try the demo** on the welcome screen shows what it'll look li
 2. In ListenBrainz's settings: **Connect services → Spotify** → turn on listening history.
 3. In encore: type their ListenBrainz username on the welcome screen, or *menu → Connect ListenBrainz*.
 
-ListenBrainz records every play around the clock; encore picks them up whenever it's opened. Heads-up: ListenBrainz profiles are public.
+ListenBrainz keeps collecting the plays Spotify reports, even when encore is closed; encore picks them up whenever it's opened. Offline plays usually aren't included, so tap **Going offline** in encore before a flight or commute to count the time. Heads-up: ListenBrainz profiles are public.
 
 ## 4. Direct Spotify connect (invite only, max 5 people)
 

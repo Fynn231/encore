@@ -191,7 +191,7 @@ function renderStats({ current: c, previous: p }) {
   $("#stats").innerHTML = `
     <div class="stat big">
       <div><div class="label">Minutes listened</div><div class="value">${fmtMin(c.ms)}<span class="unit">min</span></div>${d(c.ms, p.ms)}</div>
-      <div class="side"><div class="label">That's</div><div class="value" style="font-size:22px">${fmt(c.ms / 3.6e6)} h</div><div class="delta">${(c.ms / 8.64e7).toFixed(1)} full days</div></div>
+      <div class="side"><div class="label">That's</div><div class="value" style="font-size:22px">${fmt(c.ms / 3.6e6)} h</div><div class="delta">${c.offline_ms ? `includes ${hm(c.offline_ms / 1000)} offline` : `${(c.ms / 8.64e7).toFixed(1)} full days`}</div></div>
     </div>
     <div class="stat"><div class="label">Streams</div><div class="value">${fmt(c.streams)}</div>${d(c.streams, p.streams)}</div>
     <div class="stat"><div class="label">Tracks</div><div class="value">${fmt(c.tracks)}</div>${d(c.tracks, p.tracks)}</div>
@@ -428,6 +428,56 @@ async function loadSpTop() {
   } catch { el.hidden = true; }
 }
 
+/* ── Going offline: logs listening time Spotify doesn't report live ── */
+const offStart = () => +localStorage.getItem("encoreOfflineSince") || 0;
+const hm = (secs) => { const m = Math.max(0, Math.round(secs / 60)); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`; };
+const at = (ts) => new Date(ts * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+const forInput = (ts) => { const d = new Date(ts * 1000); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+let offForm = null;   // { start, end, live } while the form is open
+async function loadOffline() {
+  const el = $("#offline");
+  if (offForm) return;   // don't redraw over something being typed
+  const { sessions } = await api("/api/offline"), since = offStart();
+  el.innerHTML = `<div class="off-bar"><div><b>${since ? `Offline since ${at(since)}` : "Listening offline?"}</b>
+      <p class="sub">${since ? `<span id="offTimer">${hm(Date.now() / 1000 - since)}</span> so far. You can close encore; it keeps counting.` : "Spotify doesn't share offline plays live. Tap when you start and encore counts the time."}</p></div>
+    <div class="off-btns">${since ? `<button class="btn" data-off="cancel">Cancel</button><button class="btn primary" data-off="back">I'm back</button>`
+      : `<button class="btn" data-off="past">Add a past session</button><button class="btn primary" data-off="go">Going offline</button>`}</div></div>
+    ${sessions.length ? `<details class="off-list"><summary>${sessions.length} offline session${sessions.length > 1 ? "s" : ""}</summary>${sessions.slice().reverse().map((s) => `
+      <div><span>${esc(dateFmt(s.start))}, ${esc(at(s.start))}</span><span>${s.replaced ? "replaced by your export" : hm(s.counted_ms / 1000) + " counted"}</span><button data-off="del" data-id="${s.id}" aria-label="Remove session">✕</button></div>`).join("")}</details>` : ""}`;
+}
+function showOffForm(start, end, live) {
+  offForm = { live };
+  $("#offline").innerHTML = `<b>${live ? "Welcome back" : "Add a past offline session"}</b>
+    <p class="sub">Songs stay unknown until your Spotify export arrives. Until then, only the time counts.</p>
+    <div class="off-form"><label>Started<input type="datetime-local" id="offS" value="${forInput(start)}"></label>
+      <label>Stopped<input type="datetime-local" id="offE" value="${forInput(end)}"></label>
+      <label>Minutes actually listening<input type="number" inputmode="numeric" min="1" id="offM" value="${Math.max(1, Math.round((end - start) / 60))}"></label></div>
+    <div class="err" id="offErr"></div>
+    <div class="off-btns"><button class="btn" data-off="close">${live ? "Not yet" : "Cancel"}</button><button class="btn primary" data-off="save">Save</button></div>`;
+  const span = () => { const m = Math.round((new Date($("#offE").value) - new Date($("#offS").value)) / 60000); if (m > 0) $("#offM").value = m; };
+  $("#offS").onchange = span; $("#offE").onchange = span;
+}
+$("#offline").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-off]");
+  if (!b) return;
+  const a = b.dataset.off, n = Math.floor(Date.now() / 1000), json = (o) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(o) });
+  if (a === "go") { localStorage.setItem("encoreOfflineSince", n); toast("Counting. Tap “I'm back” when you're done."); }
+  if (a === "cancel") { if (!confirm("Stop without saving this session?")) return; localStorage.removeItem("encoreOfflineSince"); }
+  if (a === "back") return showOffForm(Math.max(offStart(), n - 86400), n, true);
+  if (a === "past") return showOffForm(n - 7200, n, false);
+  if (a === "close") offForm = null;
+  if (a === "save") {
+    const ts = (id) => Math.floor(new Date($(id).value) / 1000);
+    try { await api("/api/offline", json({ start: ts("#offS"), end: ts("#offE"), ms: Math.round(+$("#offM").value * 60000) })); }
+    catch (err) { $("#offErr").textContent = err.message; return; }
+    if (offForm.live) localStorage.removeItem("encoreOfflineSince");
+    offForm = null; toast("Offline time added."); loadAll();
+  }
+  if (a === "del") { if (!confirm("Remove this offline session?")) return; await api("/api/offline/delete", json({ id: +b.dataset.id })); loadAll(); }
+  loadOffline();
+});
+setInterval(() => { const t = $("#offTimer"); if (t) t.textContent = hm(Date.now() / 1000 - offStart()); }, 30000);
+
 /* ── data loading ── */
 async function loadCalendar() {
   const cal = await api(`/api/calendar?year=${S.calYear}`);
@@ -448,7 +498,7 @@ async function loadAll() {
   renderTopArtists(ta.items); renderTopTracks(tt.items); renderAlbums(al.items);
   renderClock(clock.grid); renderSide(ins); renderInsights(ins); renderRecent(rec.items);
   renderCalYears(yrs.years); renderNow();
-  loadFresh(); loadSpTop();
+  loadFresh(); loadSpTop(); loadOffline();
   loadCalendar();
 }
 
@@ -652,7 +702,7 @@ function showLocalSetup(st = S.status || {}) {
     </div></div>
     <div class="step"><div class="n">∞</div><div>
       <h3>Keep it updating with ListenBrainz</h3>
-      <p>Free, with no invite needed. Make a free account at <a href="https://listenbrainz.org" target="_blank" rel="noopener">listenbrainz.org</a>, then in its settings open <b>Connect services → Spotify</b> and turn on listening history. ListenBrainz records every play around the clock, and encore picks them up whenever you open it.</p>
+      <p>Free, with no invite needed. Make a free account at <a href="https://listenbrainz.org" target="_blank" rel="noopener">listenbrainz.org</a>, then in its settings open <b>Connect services → Spotify</b> and turn on listening history. ListenBrainz keeps collecting the plays Spotify reports, even when encore is closed, and encore picks them up whenever you open it. Offline plays usually aren't included.</p>
       <div class="field"><input id="lbUser" placeholder="Your ListenBrainz username" autocomplete="off" spellcheck="false"><button class="btn" id="lbGo">Connect</button></div>
       <div class="err" id="lbErr"></div>
     </div></div>

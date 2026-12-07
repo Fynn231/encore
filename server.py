@@ -12,6 +12,7 @@ Open http://127.0.0.1:8888
 """
 import base64
 import csv
+import math
 import re
 import hashlib
 import io
@@ -460,7 +461,7 @@ def api_backup(q):
     """Every stored play in encore's portable backup format (also read by the friends version)."""
     rows = db().execute("""SELECT ts, track_id, track_name, artist_name, album_name, ms_played, skipped, shuffle, platform, source
         FROM plays WHERE source != 'demo' ORDER BY ts""").fetchall()
-    return {"encore_backup": 1, "exported_at": int(time.time()),
+    return {"encore_backup": 1, "exported_at": int(time.time()), "offline": meta_get("offline_sessions") or [],
             "plays": [[r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], BACKUP_SRC.get(r[9], "ext")] for r in rows]}
 
 
@@ -476,6 +477,11 @@ def import_backup(obj):
                                    "album_name": p[4], "ms_played": int(p[5] or 0), "skipped": p[6], "shuffle": p[7], "platform": p[8],
                                    "source": back.get(p[9], "export")})] += 1
         c.commit()
+    for s in obj.get("offline") or []:
+        try:
+            offline_add(s)
+        except ValueError:
+            pass  # already here, or malformed
     return totals
 
 
@@ -659,6 +665,56 @@ def period_stats(f, t):
     return dict(r)
 
 
+# ── offline sessions ──
+# Spotify's live feed doesn't report offline listening, so people can log the time themselves. Only time is stored,
+# never songs, so top lists and play counts are unaffected. Any plays encore does have inside a session are
+# subtracted, and a session stops counting once a Spotify export covers it.
+
+def offline_sessions():
+    saved = meta_get("offline_sessions") or []
+    if not saved:
+        return []
+    c = db()
+    covered = c.execute("SELECT MAX(ts) FROM plays WHERE source='export' AND track_id IS NOT NULL").fetchone()[0] or 0
+    out = []
+    for s in sorted(saved, key=lambda x: x["start"]):
+        known = c.execute("SELECT COALESCE(SUM(ms_played),0) FROM plays WHERE ts>? AND ts<=?", (s["start"], s["end"])).fetchone()[0]
+        replaced = covered >= s["end"]
+        out.append({**s, "replaced": replaced, "counted_ms": 0 if replaced else max(0, s["ms"] - known)})
+    return out
+
+
+def offline_chunks(f, t):
+    """Counted offline time inside [f, t), as (unix time, ms) in slices of up to 10 minutes."""
+    out = []
+    for s in offline_sessions():
+        n = max(1, math.ceil((s["end"] - s["start"]) / 600))
+        step = (s["end"] - s["start"]) / n
+        out += [(s["start"] + step * (i + 0.5), s["counted_ms"] / n) for i in range(n) if s["counted_ms"]]
+    return [x for x in out if f <= x[0] < t]
+
+
+def offline_add(o):
+    try:
+        start, end, ms = int(o["start"]), int(o["end"]), int(o["ms"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Fill in when you started, when you stopped, and for how long.")
+    if end <= start:
+        raise ValueError("The end needs to be after the start.")
+    if end - start > 86400:
+        raise ValueError("Sessions can be up to 24 hours. Split longer ones up.")
+    if end > time.time() + 60:
+        raise ValueError("That ends in the future.")
+    if ms <= 0 or ms > (end - start) * 1000 + 60000:
+        raise ValueError("Listening time can't be longer than the session.")
+    saved = meta_get("offline_sessions") or []
+    if any(start < s["end"] and end > s["start"] for s in saved):
+        raise ValueError("That overlaps a session you've already added.")
+    saved.append({"id": start, "start": start, "end": end, "ms": ms})
+    meta_set("offline_sessions", saved)
+    return {"sessions": offline_sessions()}
+
+
 def api_overview(q):
     f, t = resolve_range(q)
     cur = period_stats(f, t)
@@ -666,10 +722,17 @@ def api_overview(q):
     prev = period_stats(f - span, f)
     cur["span_days"] = max(1, round(span / 86400))
     cur["from"], cur["to"] = f, t
+    day_of = lambda ts: datetime.fromtimestamp(ts).date().isoformat()
+    for stats, a, b in ((cur, f, t), (prev, f - span, f)):
+        stats["offline_ms"] = round(sum(ms for _, ms in offline_chunks(a, b)))
+        stats["ms"] += stats["offline_ms"]
     days = [r[0] for r in db().execute(
         "SELECT DISTINCT date(ts,'unixepoch','localtime') d FROM plays WHERE ts>=? AND ts<? ORDER BY d", (f, t))]
+    days = sorted(set(days) | {day_of(ts) for ts, _ in offline_chunks(f, t)})
+    cur["days"] = len(days)
     cur["longest_streak"] = longest_streak(days)
     all_days = [r[0] for r in db().execute("SELECT DISTINCT date(ts,'unixepoch','localtime') d FROM plays ORDER BY d DESC LIMIT 4000")]
+    all_days = sorted(set(all_days) | {day_of(ts) for ts, _ in offline_chunks(0, time.time() + 1)}, reverse=True)
     cur["current_streak"] = current_streak(all_days)
     return {"current": cur, "previous": prev}
 
@@ -814,6 +877,12 @@ def series(f, t, where="", params=(), bucket=None):
     rows = db().execute(f"""SELECT {ex} b, SUM(ms_played) ms, SUM(ms_played>={STREAM_MS}) plays
         FROM plays WHERE ts>=? AND ts<? {where} GROUP BY b""", (f, t) + tuple(params))
     got = {r["b"]: (r["ms"], r["plays"]) for r in rows}
+    if not where:
+        for ts, ms in offline_chunks(f, t):
+            d = datetime.fromtimestamp(ts).date()
+            k = (d if bucket == "day" else d - timedelta(days=d.weekday()) if bucket == "week" else d.replace(day=1)).isoformat()
+            a, b = got.get(k, (0, 0))
+            got[k] = (a + ms, b)
     return {"bucket": bucket, "points": [{"k": k, "ms": got.get(k, (0, 0))[0], "plays": got.get(k, (0, 0))[1]} for k in bucket_keys(f, t, bucket)]}
 
 
@@ -830,6 +899,9 @@ def api_clock(q):
     grid = [[0] * 24 for _ in range(7)]
     for r in rows:
         grid[(r["dow"] + 6) % 7][r["hr"]] = r["ms"]  # Monday-first
+    for ts, ms in offline_chunks(f, t):
+        d = datetime.fromtimestamp(ts)
+        grid[d.weekday()][d.hour] += ms
     return {"grid": grid}
 
 
@@ -1498,6 +1570,7 @@ ROUTES = {
     "/api/status": api_status, "/api/overview": api_overview, "/api/top": api_top, "/api/timeline": api_timeline,
     "/api/clock": api_clock, "/api/calendar": api_calendar, "/api/recent": api_recent, "/api/years": api_years,
     "/api/insights": api_insights, "/api/artist": api_artist, "/api/track": api_track, "/api/search": api_search,
+    "/api/offline": lambda q: {"sessions": offline_sessions()},
     "/api/now": api_now, "/api/play/eras": api_play_eras, "/api/play/firsts": api_play_firsts,
     "/api/play/profile": api_play_profile, "/api/play/wrap": api_play_wrap, "/api/play/releases": api_play_releases,
     "/api/play/onthisday": api_play_onthisday,
@@ -1607,6 +1680,15 @@ class Handler(BaseHTTPRequestHandler):
                 for k in ("lb_last", "lb_backfill", "lb_sync"):
                     meta_set(k, None)
                 return self.send(200, {"ok": True})
+            if u.path in ("/api/offline", "/api/offline/delete"):
+                o = json.loads(body or b"{}")
+                if u.path.endswith("delete"):
+                    meta_set("offline_sessions", [s for s in meta_get("offline_sessions") or [] if s["id"] != o.get("id")])
+                    return self.send(200, {"sessions": offline_sessions()})
+                try:
+                    return self.send(200, offline_add(o))
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
             if u.path == "/api/sync":
                 sync_now.set()
                 return self.send(200, {"ok": True})
