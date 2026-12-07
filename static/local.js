@@ -24,10 +24,21 @@ const Local = (() => {
   /* ── derived fields ── */
   const pad = (n) => String(n).padStart(2, "0");
   const dstr = (dt) => `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+  // One key per song: the same song turns up with and without a Spotify id, under several ids (single and album
+  // releases), in different capitals, and with or without "(feat. …)". Matches song_key in server.py.
+  const FEAT = /\s*[(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s[^)\]]*[)\]]|\s+(?:feat\.|ft\.|featuring)\s.*$/g;
+  const plain = (s) => String(s || "").normalize("NFKC").replace(/[‘’′`]/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
+  const keyCache = new Map();
+  function songKey(t, a) {
+    const raw = t + "\n" + a;
+    let k = keyCache.get(raw);
+    if (!k) { const x = plain(t); k = (x.replace(FEAT, "").trim() || x) + "|" + plain(a); keyCache.set(raw, k); }
+    return k;
+  }
   function enrich(p) {
     const dt = new Date(p.ts * 1000);
     p.d = dstr(dt); p.ym = p.d.slice(0, 7); p.y = dt.getFullYear(); p.mo = dt.getMonth();
-    p.h = dt.getHours(); p.w = (dt.getDay() + 6) % 7; p.k = p.tid || p.t + "|" + p.a; p.st = p.ms >= STREAM ? 1 : 0;
+    p.h = dt.getHours(); p.w = (dt.getDay() + 6) % 7; p.k = songKey(p.t, p.a); p.st = p.ms >= STREAM ? 1 : 0;
     return p;
   }
   const pack = (p) => [p.ts, p.tid, p.t, p.a, p.al, p.ms, p.sk, p.sh, p.pl, p.src];
@@ -44,7 +55,9 @@ const Local = (() => {
     }
     artistTop = new Map([...best].map(([a, m]) => [a, [...m].sort((x, y) => y[1] - x[1])[0][0]]));
   }
-  async function load() {
+  let loading = null;
+  const load = () => (loading = loading || loadOnce());   // many requests start at once: load and repair exactly once
+  async function loadOnce() {
     if (loaded) return;
     const raw = (await kvGet("plays")) || [];
     plays = raw.map(unpack);
@@ -52,6 +65,11 @@ const Local = (() => {
     artistImg = new Map(Object.entries((await kvGet("artistImg")) || {}));
     offline = (await kvGet("offline")) || [];
     reindex();
+    if ((await kvGet("dataV")) !== 2) {   // one-time repair: earlier versions counted Account data and live plays twice
+      const basic = plays.filter((p) => p.src === "basic");
+      if (basic.length) { plays = plays.filter((p) => p.src !== "basic"); merge(basic); await save(); }
+      await kvSet("dataV", 2);
+    }
     loaded = true;
   }
   async function save() { await kvSet("plays", plays.map(pack)); }
@@ -159,11 +177,11 @@ const Local = (() => {
   const byPlays = (a, b) => b.plays - a.plays || b.ms - a.ms;
   const byMs = (a, b) => b.ms - a.ms || b.plays - a.plays;
   function topTracks(rows) {
-    return group(rows, (p) => p.k, (p) => ({ track_id: p.tid || null, track_name: p.t, artist_name: p.a, album_name: p.al || null, plays: 0, ms: 0, first_ts: Infinity, last_ts: 0, _sk: 0, _skn: 0 }),
-      (g, p) => { g.plays += p.st; g.ms += p.ms; if (p.st && p.ts < g.first_ts) g.first_ts = p.ts; if (p.ts > g.last_ts) g.last_ts = p.ts; if (p.sk != null) { g._sk += p.sk; g._skn++; } if (!g.album_name && p.al) g.album_name = p.al; });
+    return group(rows, (p) => p.k, (p) => ({ song: p.k, track_id: p.tid || null, track_name: p.t, artist_name: p.a, album_name: p.al || null, plays: 0, ms: 0, first_ts: Infinity, last_ts: 0, _sk: 0, _skn: 0 }),
+      (g, p) => { g.plays += p.st; g.ms += p.ms; if (p.tid && !g.track_id) { g.track_id = p.tid; g.track_name = p.t; } if (p.st && p.ts < g.first_ts) g.first_ts = p.ts; if (p.ts > g.last_ts) g.last_ts = p.ts; if (p.sk != null) { g._sk += p.sk; g._skn++; } if (!g.album_name && p.al) g.album_name = p.al; });
   }
   function topArtists(rows) {
-    return group(rows, (p) => p.a, (p) => ({ artist_name: p.a, plays: 0, ms: 0, _t: new Set() }), (g, p) => { g.plays += p.st; g.ms += p.ms; g._t.add(p.tid || p.t); })
+    return group(rows, (p) => p.a, (p) => ({ artist_name: p.a, plays: 0, ms: 0, _t: new Set() }), (g, p) => { g.plays += p.st; g.ms += p.ms; g._t.add(p.k); })
       .map((g) => { g.tracks = g._t.size; delete g._t; return g; });
   }
   const clean = (r) => { for (const k of Object.keys(r)) if (k[0] === "_") delete r[k]; if (r.first_ts === Infinity) r.first_ts = null; return r; };
@@ -223,7 +241,7 @@ const Local = (() => {
   function offlineSessions() {
     if (!offline.length) return [];
     let covered = 0;
-    for (const p of plays) if (p.src === "ext" && p.ts > covered) covered = p.ts;
+    for (const p of plays) if ((p.src === "ext" || p.src === "basic") && p.ts > covered) covered = p.ts;
     return [...offline].sort((a, b) => a.start - b.start).map((s) => {
       const known = slice(s.start + 1, s.end + 1).reduce((n, p) => n + p.ms, 0), replaced = covered >= s.end;
       return { ...s, replaced, counted_ms: replaced ? 0 : Math.max(0, s.ms - known) };
@@ -290,7 +308,7 @@ const Local = (() => {
     else if (kind === "albums") items = trackArt(group(rows, (p) => (p.al ? p.al + "|" + p.a : null), (p) => ({ album_name: p.al, artist_name: p.a, track_id: null, plays: 0, ms: 0 }),
         (g, p) => { g.plays += p.st; g.ms += p.ms; if (p.tid && (!g.track_id || p.tid > g.track_id)) g.track_id = p.tid; }).sort(sort).slice(0, lim))
       .map((r) => ({ ...r, prev_rank: pr.get(r.album_name + "|" + r.artist_name) || null }));
-    else items = trackArt(topTracks(rows).sort(sort).slice(0, lim).map(clean)).map((r) => ({ ...r, prev_rank: pr.get(r.track_id || r.track_name + "|" + r.artist_name) || null }));
+    else items = trackArt(topTracks(rows).sort(sort).slice(0, lim).map(clean)).map((r) => ({ ...r, prev_rank: pr.get(r.song) || null }));
     return { items, range_all: q.range === "all" };
   };
   R.timeline = (q) => { const [f, t] = resolveRange(q); return series(f, t, null, q.bucket); };
@@ -340,7 +358,7 @@ const Local = (() => {
   };
   R.artist = (q) => {
     const name = q.name, [f, t] = resolveRange(q), mine = plays.filter((p) => p.a === name);
-    const tot = { ms: 0, plays: 0, first_ts: null, last_ts: null, tracks: new Set(mine.map((p) => p.tid || p.t)).size };
+    const tot = { ms: 0, plays: 0, first_ts: null, last_ts: null, tracks: new Set(mine.map((p) => p.k)).size };
     for (const p of mine) { tot.ms += p.ms; tot.plays += p.st; if (tot.first_ts == null) tot.first_ts = p.ts; tot.last_ts = p.ts; }
     const inr = { ms: 0, plays: 0 };
     for (const p of mine) if (p.ts >= f && p.ts < t) { inr.ms += p.ms; inr.plays += p.st; }
@@ -352,7 +370,7 @@ const Local = (() => {
       history: series(tot.first_ts || now(), now() + 1, (p) => p.a === name) };
   };
   R.track = (q) => {
-    const match = q.id ? (p) => p.tid === q.id : (p) => p.t === q.name && p.a === q.artist;
+    const song = q.id ? (plays.find((p) => p.tid === q.id) || {}).k : songKey(q.name, q.artist), match = (p) => p.k === song;
     const mine = plays.filter(match);
     if (!mine.length) return { error: "not found" };
     const tt = topTracks(mine)[0], skN = mine.filter((p) => p.sk != null);
@@ -459,7 +477,7 @@ const Local = (() => {
     const firstTrack = new Map(), firstArtist = new Map();
     for (const p of plays) { if (!p.st) continue; if (!firstTrack.has(p.k)) firstTrack.set(p.k, p.ts); if (!firstArtist.has(p.a)) firstArtist.set(p.a, p.ts); }
     const isNew = (ts) => ts >= f && ts < t;
-    const fresh = top.filter((x) => x.plays > 0 && isNew(firstTrack.get(x.track_id || x.track_name + "|" + x.artist_name)));
+    const fresh = top.filter((x) => x.plays > 0 && isNew(firstTrack.get(x.song)));
     const newArtists = tart.filter((a) => isNew(firstArtist.get(a.artist_name))).map((a) => a.artist_name);
     const bSide = fresh[0] && fresh[0] !== top[0] ? fresh[0] : top[1] || null;
     let best = [0, null], sStart = null, prevEnd = null;
@@ -625,36 +643,47 @@ const Local = (() => {
     }
     return out;
   }
+  /* Add plays encore doesn't have yet (same rules as insert_play in server.py). Every match is one play to one play,
+     so a song on loop keeps all its plays. Account data ("basic") times are cut down to the minute. */
   function merge(incoming) {
-    // exact duplicates (re-importing the same file) are skipped
-    const seen = new Set(plays.map((p) => p.k + "@" + p.ts));
-    let added = 0, dup = 0;
-    const near = new Map();  // track key -> timestamps, for matching live plays to ones we already have
-    for (const p of plays) (near.get(p.k) || near.set(p.k, []).get(p.k)).push(p.ts);
+    let added = 0, dup = 0, merged = 0;
+    const live = (p) => p.src === "api" || p.src === "lb";
+    const idx = new Map(), slot = (k, min) => k + "@" + min;   // song + minute -> plays
+    const put = (p) => { const s = slot(p.k, Math.floor(p.ts / 60)); (idx.get(s) || idx.set(s, []).get(s)).push(p); };
+    const take = (p) => { const s = slot(p.k, Math.floor(p.ts / 60)); idx.set(s, idx.get(s).filter((x) => x !== p)); };
+    const at = (p, d = 0) => idx.get(slot(p.k, Math.floor(p.ts / 60) + d)) || [];
+    plays.forEach(put);
+    incoming.forEach(enrich);
+    const add = (p) => { plays.push(p); put(p); added++; };
     for (const p of incoming) {
-      enrich(p);
-      const key = p.k + "@" + p.ts;
-      if (seen.has(key) || ((p.src === "api" || p.src === "lb") && (near.get(p.k) || []).some((ts) => Math.abs(ts - p.ts) <= 5))  /* exact same play only: a wider window drops songs on loop */) { dup++; continue; }
-      seen.add(key); (near.get(p.k) || near.set(p.k, []).get(p.k)).push(p.ts); plays.push(p); added++;
+      if (p.src === "basic") continue;
+      if (live(p)) {
+        if ([-1, 0, 1].some((d) => at(p, d).some((x) => x.src !== "basic" && Math.abs(x.ts - p.ts) <= 5))) { dup++; continue; }
+        const b = at(p).filter((x) => x.src === "basic").sort((x, y) => y.ms - x.ms)[0];
+        if (b) { take(b); Object.assign(b, { ts: p.ts, tid: p.tid, al: p.al, src: p.src }); enrich(b); put(b); merged++; continue; }
+      } else if (at(p).some((x) => x.ts === p.ts && x.ms === p.ms && !live(x) && x.src !== "basic")) { dup++; continue; }
+      add(p);
     }
-    // live-synced plays are replaced by the export's version of the same play (it has real listening time & skips)
-    const extTid = new Map();
-    for (const p of plays) if (p.src === "ext" && p.tid) (extTid.get(p.tid) || extTid.set(p.tid, []).get(p.tid)).push(p.ts);
-    if (extTid.size) {
-      const before = plays.length;
-      plays = plays.filter((p) => (p.src !== "api" && p.src !== "lb") || !(extTid.get(p.tid) || []).some((ts) => Math.abs(ts - p.ts) <= 180));
-      added -= before - plays.length;
-    }
-    // "Account data" history (minute precision, no ids) overlaps the extended history: keep the extended rows
-    const ext = new Map();
-    for (const p of plays) if (p.src === "ext") { const k = p.t + "|" + p.a; (ext.get(k) || ext.set(k, []).get(k)).push(p.ts); }
+    // the extended history replaces live plays (it has real listening time & skips) and, on days it covers, Account data
+    const ext = new Map(), days = new Set();
+    let lo = Infinity, hi = 0;
+    for (const p of plays) if (p.src === "ext") { (ext.get(p.k) || ext.set(p.k, []).get(p.k)).push(p.ts); days.add(Math.floor(p.ts / DAY_S)); lo = Math.min(lo, p.ts); hi = Math.max(hi, p.ts); }
+    const covered = (p) => days.has(Math.floor(p.ts / DAY_S)) && p.ts >= lo - 60 && p.ts <= hi;
     if (ext.size) {
-      const before = plays.length;
-      plays = plays.filter((p) => p.src !== "basic" || !(ext.get(p.t + "|" + p.a) || []).some((ts) => Math.abs(ts - p.ts) <= 120));
-      const removed = before - plays.length; added -= removed; dup += removed;
+      const gone = new Set(plays.filter((p) => (live(p) && p.ts <= hi + 5 && (ext.get(p.k) || []).some((ts) => Math.abs(ts - p.ts) <= 180)) || (p.src === "basic" && covered(p))));
+      gone.forEach(take); plays = plays.filter((p) => !gone.has(p)); added -= gone.size; merged += gone.size;
+    }
+    // longest first, so the real listen (not a two-second skip in the same minute) pairs up with the live play
+    const used = new Set();
+    for (const p of incoming.filter((x) => x.src === "basic").sort((x, y) => y.ms - x.ms)) {
+      if (covered(p)) { dup++; continue; }
+      const free = at(p).filter((x) => !used.has(x)), m = free.find((x) => x.ms === p.ms) || free.find(live);
+      if (!m) { add(p); used.add(p); continue; }
+      used.add(m);
+      if (m.ms === p.ms) dup++; else { m.ms = p.ms; enrich(m); merged++; }
     }
     reindex();
-    return { added: Math.max(0, added), dup };
+    return { added: Math.max(0, added), dup, merged };
   }
   async function importFile(file) {
     const buf = await file.arrayBuffer(), u8 = new Uint8Array(buf);
@@ -670,7 +699,7 @@ const Local = (() => {
         const r = merge(rows);
         await save();
         for (const s of Array.isArray(obj.offline) ? obj.offline : []) await offlineAdd(s || {}).catch(() => {});
-        return { added: r.added, merged: 0, dup: r.dup, files: 1 };
+        return { added: r.added, merged: r.merged, dup: r.dup, files: 1 };
       }
     }
     const files = u8[0] === 0x50 && u8[1] === 0x4b ? await unzip(buf) : [{ name: file.name, text: new TextDecoder().decode(u8) }];
@@ -685,7 +714,7 @@ const Local = (() => {
     }
     if (plays.some((p) => p.src === "demo")) plays = plays.filter((p) => p.src !== "demo");  // real data replaces demo
     const r = merge(incoming);
-    totals.added = r.added; totals.dup = r.dup;
+    totals.added = r.added; totals.dup = r.dup; totals.merged = r.merged;
     await save();
     localStorage.setItem("encoreLastImport", JSON.stringify({ at: now(), ...totals }));
     return totals;
