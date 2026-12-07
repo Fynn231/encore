@@ -50,6 +50,7 @@ const Local = (() => {
     plays = raw.map(unpack);
     art = new Map(Object.entries((await kvGet("art")) || {}));
     artistImg = new Map(Object.entries((await kvGet("artistImg")) || {}));
+    offline = (await kvGet("offline")) || [];
     reindex();
     loaded = true;
   }
@@ -213,7 +214,44 @@ const Local = (() => {
     bucket = bucket || autoBucket(f, t);
     const got = new Map();
     for (const p of slice(f, t)) { if (filter && !filter(p)) continue; const k = bucketOf(p, bucket); const g = got.get(k) || { ms: 0, plays: 0 }; g.ms += p.ms; g.plays += p.st; got.set(k, g); }
+    if (!filter) for (const c of offlineChunks(f, t)) { const k = bucketOf(c, bucket), g = got.get(k) || { ms: 0, plays: 0 }; g.ms += c.ms; got.set(k, g); }
     return { bucket, points: bucketKeys(f, t, bucket).map((k) => ({ k, ms: (got.get(k) || {}).ms || 0, plays: (got.get(k) || {}).plays || 0 })) };
+  }
+
+  /* offline sessions: logged time only, never songs (see server.py for the rules) */
+  let offline = [];
+  function offlineSessions() {
+    if (!offline.length) return [];
+    let covered = 0;
+    for (const p of plays) if (p.src === "ext" && p.ts > covered) covered = p.ts;
+    return [...offline].sort((a, b) => a.start - b.start).map((s) => {
+      const known = slice(s.start + 1, s.end + 1).reduce((n, p) => n + p.ms, 0), replaced = covered >= s.end;
+      return { ...s, replaced, counted_ms: replaced ? 0 : Math.max(0, s.ms - known) };
+    });
+  }
+  function offlineChunks(f, t) {
+    const out = [];
+    for (const s of offlineSessions()) {
+      if (!s.counted_ms) continue;
+      const n = Math.max(1, Math.ceil((s.end - s.start) / 600)), step = (s.end - s.start) / n;
+      for (let i = 0; i < n; i++) {
+        const ts = s.start + step * (i + 0.5), d = new Date(ts * 1000);
+        if (ts >= f && ts < t) out.push({ ts, ms: s.counted_ms / n, d: dstr(d), ym: dstr(d).slice(0, 7), h: d.getHours(), w: (d.getDay() + 6) % 7 });
+      }
+    }
+    return out;
+  }
+  async function offlineAdd(o) {
+    const start = Math.floor(+o.start), end = Math.floor(+o.end), ms = Math.floor(+o.ms);
+    if (![start, end, ms].every(isFinite)) throw new Error("Fill in when you started, when you stopped, and for how long.");
+    if (end <= start) throw new Error("The end needs to be after the start.");
+    if (end - start > DAY_S) throw new Error("Sessions can be up to 24 hours. Split longer ones up.");
+    if (end > now() + 60) throw new Error("That ends in the future.");
+    if (ms <= 0 || ms > (end - start) * 1000 + 60000) throw new Error("Listening time can't be longer than the session.");
+    if (offline.some((s) => start < s.end && end > s.start)) throw new Error("That overlaps a session you've already added.");
+    offline = [...offline, { id: start, start, end, ms }];
+    await kvSet("offline", offline);
+    return { sessions: offlineSessions() };
   }
 
   /* ── endpoints ── */
@@ -230,10 +268,12 @@ const Local = (() => {
   R.overview = (q) => {
     const [f, t] = resolveRange(q), cur = periodStats(f, t), span = t - f, prev = periodStats(f - span, f);
     cur.span_days = Math.max(1, Math.round(span / DAY_S)); cur.from = f; cur.to = t;
-    cur.longest_streak = longest([...new Set(slice(f, t).map((p) => p.d))]);
+    for (const [st, a, b] of [[cur, f, t], [prev, f - span, f]]) { st.offline_ms = Math.round(offlineChunks(a, b).reduce((n, c) => n + c.ms, 0)); st.ms += st.offline_ms; }
+    const days = [...new Set([...slice(f, t), ...offlineChunks(f, t)].map((p) => p.d))].sort();
+    cur.days = days.length; cur.longest_streak = longest(days);
     const all = []; let last = null;
     for (let i = plays.length - 1; i >= 0 && all.length < 4000; i--) if (plays[i].d !== last) { last = plays[i].d; if (!all.includes(last)) all.push(last); }
-    cur.current_streak = current(all);
+    cur.current_streak = current([...new Set([...all, ...offlineChunks(0, now() + 1).map((c) => c.d)])].sort().reverse());
     return { current: cur, previous: prev };
   };
   function prevRanks(kind, f, t) {
@@ -256,7 +296,7 @@ const Local = (() => {
   R.timeline = (q) => { const [f, t] = resolveRange(q); return series(f, t, null, q.bucket); };
   R.clock = (q) => {
     const [f, t] = resolveRange(q), grid = Array.from({ length: 7 }, () => Array(24).fill(0));
-    for (const p of slice(f, t)) grid[p.w][p.h] += p.ms;
+    for (const p of [...slice(f, t), ...offlineChunks(f, t)]) grid[p.w][p.h] += p.ms;
     return { grid };
   };
   R.calendar = (q) => {
@@ -629,6 +669,7 @@ const Local = (() => {
         if (plays.some((p) => p.src === "demo")) plays = plays.filter((p) => p.src !== "demo");
         const r = merge(rows);
         await save();
+        for (const s of Array.isArray(obj.offline) ? obj.offline : []) await offlineAdd(s || {}).catch(() => {});
         return { added: r.added, merged: 0, dup: r.dup, files: 1 };
       }
     }
@@ -680,7 +721,7 @@ const Local = (() => {
     reindex();
     await save();
   }
-  async function wipe() { plays = []; art = new Map(); artistImg = new Map(); await kvSet("plays", []); await kvSet("art", {}); await kvSet("artistImg", {}); await kvSet("top", null); setTok(null); ["encoreLastImport", "encoreLastSync", "encoreSpUser"].forEach((k) => localStorage.removeItem(k)); spUser = null; disconnectLB(); }
+  async function wipe() { offline = []; await kvSet("offline", []); plays = []; art = new Map(); artistImg = new Map(); await kvSet("plays", []); await kvSet("art", {}); await kvSet("artistImg", {}); await kvSet("top", null); setTok(null); ["encoreLastImport", "encoreLastSync", "encoreSpUser"].forEach((k) => localStorage.removeItem(k)); spUser = null; disconnectLB(); }
 
   /* ── Spotify connect (invite-only: Spotify lets an unapproved app sign in only the accounts its owner adds) ── */
   const CID = (window.ENCORE_CONFIG || {}).spotifyClientId;
@@ -692,7 +733,7 @@ const Local = (() => {
   const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   async function loginUrl() {
     const v = b64url(crypto.getRandomValues(new Uint8Array(64))), state = b64url(crypto.getRandomValues(new Uint8Array(16)));
-    sessionStorage.setItem("encorePkce", JSON.stringify({ v, state }));
+    localStorage.setItem("encorePkce", JSON.stringify({ v, state }));
     const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v)));
     return "https://accounts.spotify.com/authorize?" + new URLSearchParams({ client_id: CID, response_type: "code", redirect_uri: REDIRECT,
       code_challenge_method: "S256", code_challenge: challenge, state, scope: SCOPES });
@@ -708,8 +749,8 @@ const Local = (() => {
     if (!p.has("code") && !p.has("error")) return null;
     history.replaceState(null, "", location.pathname + location.hash);
     if (p.get("error")) return "Spotify login cancelled.";
-    const saved = JSON.parse(sessionStorage.getItem("encorePkce") || "null");
-    sessionStorage.removeItem("encorePkce");
+    const saved = JSON.parse(localStorage.getItem("encorePkce") || "null");
+    localStorage.removeItem("encorePkce");
     if (!saved || saved.state !== p.get("state")) return "That login link expired. Try connecting again.";
     try {
       const t = await tokenCall({ grant_type: "authorization_code", code: p.get("code"), redirect_uri: REDIRECT, client_id: CID, code_verifier: saved.v });
@@ -933,7 +974,7 @@ const Local = (() => {
     const u = new URL(path, location.href), route = u.pathname.replace(/^.*\/api\//, ""), q = Object.fromEntries(u.searchParams);
     if (route === "import") return importFile(opts.body);
     if (route === "local/demo") { await loadDemo(); return { ok: true }; }
-    if (route === "backup") return { encore_backup: 1, exported_at: now(), plays: plays.filter((p) => p.src !== "demo").map(pack) };
+    if (route === "backup") return { encore_backup: 1, exported_at: now(), offline, plays: plays.filter((p) => p.src !== "demo").map(pack) };
     if (route === "local/wipe") { await wipe(); return { ok: true }; }
     if (route === "local/spotify/login") return { url: await loginUrl() };
     if (route === "local/spotify/disconnect") { setTok(null); localStorage.removeItem("encoreSpUser"); localStorage.removeItem("encoreLastSync"); spUser = null; return { ok: true }; }
@@ -941,6 +982,8 @@ const Local = (() => {
     if (route === "local/lb/connect") return connectLB(q.user);
     if (route === "local/lb/sync") return { ok: true, added: await syncLB() };
     if (route === "local/lb/disconnect") { disconnectLB(); return { ok: true }; }
+    if (route === "offline") return opts.method === "POST" ? offlineAdd(JSON.parse(opts.body)) : { sessions: offlineSessions() };
+    if (route === "offline/delete") { const { id } = JSON.parse(opts.body); offline = offline.filter((s) => s.id !== id); await kvSet("offline", offline); return { sessions: offlineSessions() }; }
     if (route === "sync") { const added = (await syncRecent()) + (await syncLB()); return { ok: true, added }; }
     if (route === "logout" || route === "config") return { ok: true };
     const fn = R[route];
