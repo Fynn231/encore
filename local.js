@@ -164,7 +164,7 @@ const Local = (() => {
     const r = q.range || "4w", n = now();
     if (r === "custom") return [+q.from, +q.to];
     if (r.startsWith("wrapped:")) { const y = +r.slice(8); return [new Date(y, 0, 1) / 1000, Math.min(new Date(y, 10, 16) / 1000, n + 1)]; }
-    if (r.startsWith("year:")) { const y = +r.slice(5); return [new Date(y, 0, 1) / 1000, new Date(y + 1, 0, 1) / 1000]; }
+    if (r.startsWith("year:")) { const y = +r.slice(5); return [new Date(y, 0, 1) / 1000, Math.min(new Date(y + 1, 0, 1) / 1000, n + 1)]; }
     if (r === "all") return [plays.length ? plays[0].ts : n - DAY_S, n + 1];
     const days = { "24h": 1, "7d": 7, "4w": 28, "6m": 182, "1y": 365 }[r] || 28;
     return [n - days * DAY_S, n + 1];
@@ -308,8 +308,8 @@ const Local = (() => {
     const rows = slice(f, t), pr = prevRanks(kind, f, t);
     let items;
     if (kind === "artists") items = artistArt(topArtists(rows).sort(sort).slice(0, lim)).map((r) => ({ ...r, prev_rank: pr.get(r.artist_name) || null }));
-    else if (kind === "albums") items = trackArt(group(rows, (p) => (p.al ? p.al + "|" + p.a : null), (p) => ({ album_name: p.al, artist_name: p.a, track_id: null, plays: 0, ms: 0, _s: new Set() }),
-        (g, p) => { g._s.add(p.k); g.plays += p.st; g.ms += p.ms; if (p.tid && (!g.track_id || p.tid > g.track_id)) g.track_id = p.tid; }).filter((g) => g._s.size > 1).sort(sort).slice(0, lim).map(clean))
+    else if (kind === "albums") items = trackArt(group(rows, (p) => (p.al ? p.al + "|" + p.a : null), (p) => ({ album_name: p.al, artist_name: p.a, track_id: null, plays: 0, ms: 0, _s: new Set(), _f: new Set() }),
+        (g, p) => { g._s.add(p.k); if (p.st) g._f.add(p.k); g.plays += p.st; g.ms += p.ms; if (p.tid && (!g.track_id || p.tid > g.track_id)) g.track_id = p.tid; }).filter((g) => g._s.size > 1).sort(sort).slice(0, lim).map((g) => clean({ ...g, songs: g._f.size })))
       .map((r) => ({ ...r, prev_rank: pr.get(r.album_name + "|" + r.artist_name) || null }));
     else items = trackArt(topTracks(rows).sort(sort).slice(0, lim).map(clean)).map((r) => ({ ...r, prev_rank: pr.get(r.song) || null }));
     return { items, range_all: q.range === "all" };
