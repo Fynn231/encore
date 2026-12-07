@@ -720,7 +720,7 @@ def resolve_range(q):
         return int(datetime(y, 1, 1).timestamp()), min(int(datetime(y, 11, 16).timestamp()), now + 1)
     if r.startswith("year:"):
         y = int(r[5:])
-        return int(datetime(y, 1, 1).timestamp()), int(datetime(y + 1, 1, 1).timestamp())
+        return int(datetime(y, 1, 1).timestamp()), min(int(datetime(y + 1, 1, 1).timestamp()), now + 1)
     if r == "all":
         mn = db().execute("SELECT MIN(ts) FROM plays").fetchone()[0] or now - 86400
         return mn, now + 1
@@ -898,7 +898,7 @@ def api_top(q):
             FROM plays WHERE ts>=? AND ts<? GROUP BY artist_name ORDER BY {order} LIMIT ?""", (f, t, limit))
         rows = attach_artist_art([dict(r) for r in rows])
     elif kind == "albums":
-        rows = db().execute(f"""SELECT album_name, artist_name, MAX(track_id) track_id, {base}
+        rows = db().execute(f"""SELECT album_name, artist_name, MAX(track_id) track_id, COUNT(DISTINCT CASE WHEN ms_played>={STREAM_MS} THEN song END) songs, {base}
             FROM plays WHERE ts>=? AND ts<? AND album_name IS NOT NULL GROUP BY album_name, artist_name
             HAVING COUNT(DISTINCT song)>1  -- singles would just repeat the top songs
             ORDER BY {order} LIMIT ?""", (f, t, limit))
