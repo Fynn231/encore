@@ -351,7 +351,7 @@ const Local = (() => {
       .sort((a, b) => b.plays - a.plays).slice(0, 8);
     const weeks = group(rows.filter((p) => p.st), (p) => p.k + "#" + Math.floor(p.ts / 604800), (p) => ({ k: p.k, track_id: p.tid || null, track_name: p.t, artist_name: p.a, n: 0, start_ts: p.ts }), (g, p) => { g.n++; if (p.ts < g.start_ts) g.start_ts = p.ts; });
     const obs = group(weeks, (w) => w.k, (w) => ({ ...w, peak: 0 }), (g, w) => { if (w.n > g.peak) { g.peak = w.n; g.start_ts = w.start_ts; } }).sort((a, b) => b.peak - a.peak).slice(0, 6);
-    const forgotten = topTracks(plays).filter((x) => x.plays >= 12 && x.last_ts < n - 180 * DAY_S).sort((a, b) => b.plays - a.plays).slice(0, 8).map(clean);
+    const forgotten = topTracks(plays).filter((x) => x.plays >= 12 && x.last_ts < n - 180 * DAY_S).sort((a, b) => b.plays - a.plays).slice(0, 40).map(clean);
     const loyal = group(plays.filter((p) => p.st), (p) => p.a, (p) => ({ artist_name: p.a, _m: new Set(), first_ts: p.ts, last_ts: p.ts, plays: 0 }), (g, p) => { g._m.add(p.ym); g.plays++; g.last_ts = p.ts; })
       .map((g) => { g.months = g._m.size; delete g._m; return g; }).sort((a, b) => b.months - a.months || b.plays - a.plays).slice(0, 6);
     const sk = group(rows.filter((p) => p.sk != null), (p) => p.a, (p) => ({ artist_name: p.a, n: 0, _s: 0 }), (g, p) => { g.n++; g._s += p.sk; })
@@ -796,16 +796,18 @@ const Local = (() => {
   const CID = (window.ENCORE_CONFIG || {}).spotifyClientId;
   const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, "");
   const SCOPES = "user-read-recently-played user-top-read user-read-currently-playing user-read-playback-state";
+  const PLAYLIST_SCOPE = "playlist-modify-private";
   const tok = () => JSON.parse(localStorage.getItem("encoreSpotify") || "null");
   const setTok = (t) => (t ? localStorage.setItem("encoreSpotify", JSON.stringify(t)) : localStorage.removeItem("encoreSpotify"));
   let artistImg = new Map(), spUser = JSON.parse(localStorage.getItem("encoreSpUser") || "null"), nowCache = { at: 0, data: { playing: false } };
   const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  async function loginUrl() {
+  async function loginUrl(playlists) {
+    const scope = SCOPES + (playlists || String((tok() || {}).scope || "").includes(PLAYLIST_SCOPE) ? " " + PLAYLIST_SCOPE : "");
     const v = b64url(crypto.getRandomValues(new Uint8Array(64))), state = b64url(crypto.getRandomValues(new Uint8Array(16)));
     localStorage.setItem("encorePkce", JSON.stringify({ v, state }));
     const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v)));
     return "https://accounts.spotify.com/authorize?" + new URLSearchParams({ client_id: CID, response_type: "code", redirect_uri: REDIRECT,
-      code_challenge_method: "S256", code_challenge: challenge, state, scope: SCOPES });
+      code_challenge_method: "S256", code_challenge: challenge, state, scope });
   }
   async function tokenCall(form) {
     const r = await fetch("https://accounts.spotify.com/api/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(form) });
@@ -823,7 +825,7 @@ const Local = (() => {
     if (!saved || saved.state !== p.get("state")) return "That login link expired. Try connecting again.";
     try {
       const t = await tokenCall({ grant_type: "authorization_code", code: p.get("code"), redirect_uri: REDIRECT, client_id: CID, code_verifier: saved.v });
-      setTok({ access: t.access_token, refresh: t.refresh_token, exp: Date.now() + (t.expires_in - 60) * 1000 });
+      setTok({ access: t.access_token, refresh: t.refresh_token, exp: Date.now() + (t.expires_in - 60) * 1000, scope: t.scope });
       const me = await spGet("/me");
       spUser = { name: me.display_name || me.id, image: (me.images || []).slice(-1)[0]?.url || null };
       localStorage.setItem("encoreSpUser", JSON.stringify(spUser));
@@ -842,7 +844,7 @@ const Local = (() => {
     if (!t) throw new Error("not connected");
     if (Date.now() < t.exp) return t.access;
     const n = await tokenCall({ grant_type: "refresh_token", refresh_token: t.refresh, client_id: CID });
-    setTok({ access: n.access_token, refresh: n.refresh_token || t.refresh, exp: Date.now() + (n.expires_in - 60) * 1000 });
+    setTok({ access: n.access_token, refresh: n.refresh_token || t.refresh, exp: Date.now() + (n.expires_in - 60) * 1000, scope: n.scope || t.scope });
     return n.access_token;
   }
   async function spGet(path, retry = true) {
@@ -912,6 +914,50 @@ const Local = (() => {
       await kvSet("top", top); await kvSet("artistImg", Object.fromEntries(artistImg)); saveArtSoon();
     }
     return top ? { at: top.at, ...(top[range || "short_term"] || { tracks: [], artists: [] }) } : { tracks: [], artists: [] };
+  }
+  R.day = (q) => {
+    const f = new Date(q.date + "T00:00:00") / 1000;
+    return { date: q.date, plays: trackArt(slice(f, f + DAY_S).map((p) => ({ ts: p.ts, track_id: p.tid || null, track_name: p.t, artist_name: p.a, album_name: p.al || null, ms_played: p.ms, skipped: p.sk }))) };
+  };
+  R["play/race"] = (q) => {   // see api_play_race in server.py
+    const year = +q.year || new Date().getFullYear(), f = new Date(year, 0, 1) / 1000, t = new Date(year + 1, 0, 1) / 1000;
+    const weeks = new Map();
+    for (const p of slice(f, t)) { if (!p.st) continue; const w = Math.floor((p.ts - f) / 604800), m = weeks.get(w) || weeks.set(w, new Map()).get(w); m.set(p.a, (m.get(p.a) || 0) + 1); }
+    const totals = new Map(), frames = [], keys = [...weeks.keys()];
+    for (let w = Math.min(...keys); keys.length && w <= Math.max(...keys); w++) {
+      for (const [a, n] of weeks.get(w) || []) totals.set(a, (totals.get(a) || 0) + n);
+      const top = [...totals].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 10);
+      frames.push({ ts: Math.min(f + (w + 1) * 604800, t - 1, now()), top: top.map(([artist_name, plays]) => ({ artist_name, plays })) });
+    }
+    const names = [...new Set(frames.flatMap((fr) => fr.top.map((x) => x.artist_name)))];
+    return { year, frames, images: Object.fromEntries(artistArt(names.map((artist_name) => ({ artist_name }))).map((r) => [r.artist_name, r.image])) };
+  };
+  async function makePlaylist(o) {
+    if (plays.some((p) => p.src === "demo")) throw new Error("Demo songs aren't real, so there's nothing to put in a playlist.");
+    if (!CID) throw new Error("Spotify isn't set up for this copy of encore.");
+    if (!tok() || !String(tok().scope || "").includes(PLAYLIST_SCOPE)) return { need_login: await loginUrl(true) };
+    const uris = [];
+    let missing = 0;
+    try {
+      for (const x of (o.tracks || []).slice(0, 100)) {
+        let id = realId(x.track_id) ? x.track_id : null;
+        if (!id) {
+          const q = `track:"${String(x.track_name).replace(/"/g, "")}" artist:"${String(x.artist_name).replace(/"/g, "")}"`;
+          const found = await spGet("/search?" + new URLSearchParams({ q, type: "track", limit: 5 }));
+          id = (((found || {}).tracks || {}).items || []).find((t) => songKey(t.name, t.artists[0].name) === songKey(x.track_name, x.artist_name))?.id || null;
+        }
+        if (id) uris.push("spotify:track:" + id); else missing++;
+      }
+      if (!uris.length) throw new Error("Couldn't find any of these songs on Spotify.");
+      const post = async (path, body) => {
+        const r = await fetch("https://api.spotify.com/v1" + path, { method: "POST", headers: { Authorization: "Bearer " + (await access()), "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        if (!r.ok) throw new Error(`Spotify refused (${r.status}). If you aren't on this encore's invite list, playlists won't work.`);
+        return r.json();
+      };
+      const pl = await post("/me/playlists", { name: String(o.name || "encore").slice(0, 100), public: false, description: "Pressed by encore from your listening history." });
+      await post(`/playlists/${pl.id}/items`, { uris });
+      return { url: (pl.external_urls || {}).spotify, added: uris.length, missing };
+    } catch (e) { throw new Error(e.status ? friendlyError(e) : e.message); }
   }
   R.now = () => {
     if (!tok()) return { playing: false };
@@ -1046,6 +1092,7 @@ const Local = (() => {
     if (route === "backup") return { encore_backup: 1, exported_at: now(), offline, offline_deleted: offlineGone, plays: plays.filter((p) => p.src !== "demo").map(pack) };
     if (route === "local/wipe") { await wipe(); return { ok: true }; }
     if (route === "local/spotify/login") return { url: await loginUrl() };
+    if (route === "playlist") return makePlaylist(JSON.parse(opts.body));
     if (route === "local/spotify/disconnect") { setTok(null); localStorage.removeItem("encoreSpUser"); localStorage.removeItem("encoreLastSync"); spUser = null; return { ok: true }; }
     if (route === "local/top") return topLists(q.range);
     if (route === "local/lb/connect") return connectLB(q.user);

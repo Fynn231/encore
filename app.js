@@ -342,7 +342,7 @@ function renderCalendar(series) {
     lastMonth = mo;
     for (let i = 0; i < 7; i++) {
       const p = week[i];
-      html += p ? `<div class="d" data-tip="<b>${fmtMin(p.ms)} min</b><span>${esc(bucketLabel(p.k, "day", true))} · ${fmt(p.plays)} streams</span>" style="${p.ms ? `background:${ramp(p.ms / max)}` : ""}"></div>` : `<div class="d out"></div>`;
+      html += p ? `<div class="d" data-day="${p.k}" data-tip="<b>${fmtMin(p.ms)} min</b><span>${esc(bucketLabel(p.k, "day", true))} · ${fmt(p.plays)} streams</span>" style="${p.ms ? `background:${ramp(p.ms / max)}` : ""}"></div>` : `<div class="d out"></div>`;
     }
   }
   $("#calendar").innerHTML = html + `</div></div><div class="legend-ramp">less ${[0, .25, .5, .75, 1].map((f) => `<i style="background:${ramp(f)}"></i>`).join("")} more</div>`;
@@ -608,6 +608,29 @@ async function openTrack(id, name, artist) {
   areaChart($("#dchart"), t.history, { metric: "plays", id: "dg" });
 }
 
+/* ── pick any day ── */
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const dayStep = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return isoDay(d); };
+async function openDay(iso) {
+  openDrawer(`<div class="d-body" style="padding-top:60px"><div class="skeleton" style="height:240px"></div></div>`);
+  const [w, day] = await Promise.all([api(`/api/play/wrap?kind=day&date=${iso}`), api(`/api/day?date=${iso}`)]);
+  const date = new Date(iso + "T12:00:00"), today = isoDay(new Date());
+  const nav = `<div class="day-nav"><button class="btn" data-day="${dayStep(iso, -1)}">←</button><input type="date" id="dayPick" value="${iso}" max="${today}" aria-label="Choose a day"><button class="btn" data-day="${dayStep(iso, 1)}" ${iso >= today ? "disabled" : ""}>→</button></div>`;
+  const title = date.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  const A = w.a_side, img = A && (A.image_lg || A.image);
+  const mx = w.empty ? 1 : Math.max(1, ...w.hours), time = (ts) => new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  openDrawer(w.empty ? `<div class="d-body" style="padding-top:64px">${nav}<h2>${esc(title)}</h2><div class="empty">Nothing played that day.</div></div>` : `
+    <div class="d-hero"><div class="bg" style="${img ? `background-image:url('${esc(img)}')` : `background:${placeholderBg(A.track_name)}`}"></div>
+      <div><div class="eyebrow">${esc(title)}</div><h1>${esc(A.track_name)}</h1><p>${esc(A.artist_name)} · your top song that day, ${fmt(A.plays)}×</p></div></div>
+    <div class="d-body">${nav}
+      <div class="kpis"><div class="kpi"><div class="label">Listening</div><div class="value">${fmtHours(w.ms)}</div></div><div class="kpi"><div class="label">Streams</div><div class="value">${fmt(w.plays)}</div></div><div class="kpi"><div class="label">Artists</div><div class="value">${fmt(w.artists)}</div></div></div>
+      <div><h3>Hour by hour</h3><div class="daybars">${w.hours.map((v, h) => `<i data-tip="<b>${fmtMin(v)} min</b><span>${hourLabel(h)}</span>" style="height:${Math.max(2, (v / mx) * 100)}%"></i>`).join("")}</div><div class="daybars-l"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div></div>
+      <div><h3>Everything you played · ${fmt(day.plays.length)}</h3>${day.plays.map((t) => `
+        <div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}"><div class="rank">${time(t.ts).replace(" ", "")}</div>${art(t.image, t.track_name)}<div style="min-width:0"><div class="t1">${esc(t.track_name)}</div><div class="t2">${esc(t.artist_name)}</div></div><div class="metric"><div class="m2">${t.ms_played < 30000 ? "skipped" : fmtDur(t.ms_played)}</div></div></div>`).join("")}</div>
+    </div>`);
+  $("#dayPick").onchange = (e) => e.target.value && openDay(e.target.value);
+}
+
 /* ── search palette ── */
 let palSel = 0, palItems = [];
 function openPalette() { $("#palette").hidden = false; const i = $("#paletteInput"); i.value = ""; $("#paletteResults").innerHTML = `<div class="empty" style="padding:14px">Type to search everything you've ever played.</div>`; i.focus(); }
@@ -839,6 +862,8 @@ document.addEventListener("click", (e) => {
   if (mb) { const k = mb.dataset.more; S.expanded[k] = !S.expanded[k]; mb.textContent = S.expanded[k] ? "Show top 10" : "Show top 50"; refreshList(k); return; }
   const cy = t.closest("#calYears button");
   if (cy) { S.calYear = cy.dataset.v; $$("#calYears button").forEach((b) => b.classList.toggle("on", b === cy)); loadCalendar(); return; }
+  const dy = t.closest("[data-day]");
+  if (dy) { hideTip(); return openDay(dy.dataset.day); }
   const ao = t.closest("[data-artist-open]");
   if (ao) { e.preventDefault(); return openArtist(ao.dataset.artistOpen); }
   const tr = t.closest("[data-track]");

@@ -234,23 +234,25 @@ async function openPlay(view = "hub", opts) {
   show(view, opts);
 }
 function closePlay() {
-  Snd.crackleStop();
+  Snd.crackleStop(); stopRace();
   stopStory();
   PLAY.hidden = true;
   document.body.style.overflow = "";
   history.replaceState(null, "", location.pathname);
 }
 function show(view, opts) {
-  stopStory();
+  stopStory(); stopRace();
   P.view = view;
   $("#pBack").hidden = view === "hub";
   STAGE().scrollTop = 0;
-  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet, ug: renderUG, box: renderBox })[view](opts);
+  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet, ug: renderUG, box: renderBox, mix: renderMix, race: renderRace })[view](opts);
 }
 
 /* ── hub ── */
 const GAMES = [
   { id: "box", title: "The Box Set", sub: "Your whole year in one story, with a poster to share." },
+  { id: "mix", title: "Records to Go", sub: "Save an era, a month or your forgotten favourites as a Spotify playlist." },
+  { id: "race", title: "Chart Race", sub: "Your top artists climbing through the year. Save it as a video." },
   { id: "rel", title: "New Releases", sub: "A Single every day, an EP every week, an LP every month, and On this day." },
   { id: "liner", title: "Liner Notes", sub: "Your listening for the period, pressed to vinyl, track by track." },
   { id: "disco", title: "Discography", sub: "Every era of your listening history, shelved as albums." },
@@ -271,7 +273,7 @@ async function renderHub() {
     ${rangeChips()}
     <div class="crate">${GAMES.map((g, i) => `
       <button class="sleeve" data-game="${g.id}">
-        <div class="sl">${vinylHTML(at(i), g.id)}${coverSVG("hub-" + g.id, { title: g.title, imgs: g.id === "box" ? mine.slice(0, 4) : [at(i)], subtitle: g.id === "box" ? "year in review" : g.id === "duet" ? "for two" : g.id === "rel" ? "fresh" : g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
+        <div class="sl">${vinylHTML(at(i), g.id)}${coverSVG("hub-" + g.id, { title: g.title, imgs: g.id === "box" ? mine.slice(0, 4) : [at(i)], subtitle: g.id === "mix" ? "to go" : g.id === "race" ? "week by week" : g.id === "box" ? "year in review" : g.id === "duet" ? "for two" : g.id === "rel" ? "fresh" : g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
         <h3>${g.title}</h3><p>${g.sub}</p>
       </button>`).join("")}</div>
   </div>`;
@@ -1202,6 +1204,148 @@ async function renderBox(opts = {}) {
   runStory(scenes);
 }
 
+/* ── Records to Go: turn a stretch of your history into a Spotify playlist ── */
+async function mixRecords() {
+  const [ins, rel, er] = await Promise.all([api("/api/insights?range=all"), api("/api/play/releases"), api("/api/play/eras")]);
+  const out = [], top = (f, t, n) => async () => (await api(`/api/top?kind=tracks&limit=${n}&range=custom&from=${Math.floor(f)}&to=${Math.floor(t)}`)).items;
+  if (ins.forgotten.length >= 5) out.push({ key: "forgotten", title: "Forgotten Favourites", sub: "Songs you wore out and haven't touched in 6 months", cover: ins.forgotten, load: async () => ins.forgotten });
+  for (const y of P.years.slice().reverse().slice(0, 3)) out.push({ key: "year" + y.year, title: `${y.year}: The Hits`, sub: "Your 50 most played of the year", load: top(new Date(y.year, 0, 1) / 1000, new Date(y.year + 1, 0, 1) / 1000, 50) });
+  for (const m of rel.months.slice(0, 6)) out.push({ key: "month" + m.date, title: m.label, sub: "That month's 25", cover: [m.top], load: top(m.from, m.to, 25) });
+  for (const e of er.eras.slice().reverse()) out.push({ key: "era" + e.from, title: e.title, sub: "An era, in 20 songs", cover: [e.anthem], load: top(e.from, e.to, 20) });
+  return out;
+}
+async function renderMix(opts = {}) {
+  STAGE().innerHTML = loading("Pulling records off the shelf…");
+  const records = await mixRecords();
+  if (!records.length) { STAGE().innerHTML = `<div class="p-empty">Not enough listening yet to press a playlist.</div>`; return; }
+  const open = opts.key && records.find((r) => r.key === opts.key);
+  if (open) return showRecord(open);
+  const first = records.find((r) => r.key.startsWith("year"));
+  if (first) first.cover = (await first.load()).slice(0, 4);
+  if (P.view !== "mix") return;
+  STAGE().innerHTML = `<div class="disco"><div class="p-kicker">Records to go</div><h1>Take one with you.</h1>
+    <p class="say" style="color:rgba(242,232,213,.6);margin:0 0 26px">Pick a record, check the tracklist, and save it to Spotify as a private playlist.</p>
+    <div class="crate">${records.map((r) => `<button class="sleeve" data-mix="${esc(r.key)}"><div class="sl">${vinylHTML(big((r.cover || [])[0]), r.key)}${coverSVG("mix" + r.key, { title: r.title, subtitle: "mixtape", imgs: (r.cover || []).map(big) })}</div><h3>${esc(r.title)}</h3><p>${esc(r.sub)}</p></button>`).join("")}</div></div>`;
+  $$("[data-mix]", STAGE()).forEach((b) => (b.onclick = () => showRecord(records.find((r) => r.key === b.dataset.mix))));
+}
+async function showRecord(rec) {
+  STAGE().innerHTML = loading("Writing the tracklist…");
+  const tracks = await settle(rec.load, (d) => d.slice(0, 8));
+  if (P.view !== "mix") return;
+  STAGE().innerHTML = `<div class="disco"><div class="p-kicker">Records to go · ${tracks.length} songs</div><h1>${esc(rec.title)}</h1>
+    <div class="p-actions" style="margin:6px 0 20px"><button class="p-cta" id="mixSave">♫ Save to Spotify</button><button class="p-cta ghost" id="mixCopy">Copy list</button><button class="p-cta ghost" data-game="mix">All records</button></div>
+    <div class="say" id="mixResult" style="font-size:15px;margin-bottom:10px"></div>
+    <div class="ep-list">${tracks.map((t, i) => `<div class="p-row"><span class="n">${i + 1}</span>${art(t.image, t.track_name)}<div style="min-width:0;text-align:left"><div class="t1">${esc(t.track_name)}</div><div class="t2">${esc(t.artist_name)}</div></div><span class="t2">×${fmt(t.plays)}</span></div>`).join("")}</div></div>`;
+  $("#mixCopy").onclick = async () => { await navigator.clipboard.writeText(tracks.map((t, i) => `${i + 1}. ${t.track_name} - ${t.artist_name}`).join("\n")); toast("Tracklist copied."); };
+  $("#mixSave").onclick = async () => {
+    const btn = $("#mixSave"), say = $("#mixResult");
+    btn.disabled = true; say.textContent = "Pressing your playlist…";
+    try {
+      const r = await api("/api/playlist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: `encore · ${rec.title}`, tracks: tracks.map((t) => ({ track_id: t.track_id, track_name: t.track_name, artist_name: t.artist_name })) }) });
+      if (r.need_login) {
+        say.innerHTML = `Spotify needs your OK to create private playlists. You only do this once. <button class="p-cta" id="mixLogin" style="margin-left:8px">Continue to Spotify</button>`;
+        $("#mixLogin").onclick = () => { localStorage.setItem("encorePendingMix", rec.key); location.href = r.need_login; };
+        return;
+      }
+      say.innerHTML = `Saved <b>${fmt(r.added)} songs</b> to a private playlist${r.missing ? ` (${r.missing} weren't on Spotify)` : ""}. ${/^https:\/\/open\.spotify\.com\//.test(r.url || "") ? `<a class="p-cta" style="margin-left:8px;text-decoration:none" href="${esc(r.url)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : ""}`;
+    } catch (e) { say.textContent = e.message; btn.disabled = false; }
+  };
+}
+function resumeMix() {   // back from Spotify's permission page: reopen the record you were saving
+  const key = localStorage.getItem("encorePendingMix");
+  if (!key) return;
+  localStorage.removeItem("encorePendingMix");
+  openPlay("mix", { key });
+}
+
+/* ── Chart Race: your top artists climbing through the year, drawn on a canvas so it can be saved as a video ── */
+let race = null;
+function stopRace() { if (race) { cancelAnimationFrame(race.raf); if (race.rec && race.rec.state !== "inactive") { race.cancelled = true; race.rec.stop(); } race = null; } }
+const RACE_STEP = 520;   // milliseconds per week
+function drawRace(ctx, d, pics, ms) {
+  const W = 720, H = 1280, frames = d.frames, pos = Math.max(0, Math.min(frames.length - 1, ms / RACE_STEP));
+  const i = Math.floor(pos), k = pos - i, a = frames[i], b = frames[Math.min(i + 1, frames.length - 1)];
+  const ease = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+  const names = new Set([...a.top, ...b.top].map((x) => x.artist_name));
+  const at = (fr, n) => { const j = fr.top.findIndex((x) => x.artist_name === n); return j < 0 ? [10.6, 0] : [j, fr.top[j].plays]; };
+  const rows = [...names].map((n) => { const [ra, va] = at(a, n), [rb, vb] = at(b, n); return { n, rank: ra + (rb - ra) * ease, plays: va && vb ? va + (vb - va) * ease : va || vb }; });
+  const max = Math.max(1, ...rows.map((r) => r.plays));
+  ctx.fillStyle = "#0f0d0c"; ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
+  ctx.fillStyle = "#f2e8d5"; ctx.globalAlpha = 0.6; ctx.font = `800 22px ${SANS}`; ctx.fillText(`THE CHART RACE · ${d.year}`, 48, 76); ctx.globalAlpha = 1;
+  ctx.font = `500 96px ${SERIF}`; ctx.fillText(new Date((a.ts - 86400) * 1000).toLocaleDateString(undefined, { month: "long" }), 44, 180);
+  ctx.fillStyle = "#ff7a45"; ctx.fillRect(48, 206, (W - 96) * ((pos + 1) / frames.length), 6);
+  for (const r of rows.sort((x, y) => y.rank - x.rank)) {
+    if (r.rank > 10.2) continue;
+    const y = 236 + r.rank * 92, w = 130 + (W - 96 - 130) * (r.plays / max), p = pal(r.n);
+    ctx.globalAlpha = Math.max(0, Math.min(1, (9.8 - r.rank) / 0.8));
+    ctx.fillStyle = p.b; ctx.beginPath(); ctx.roundRect(48, y, w, 80, 40); ctx.fill();
+    ctx.save(); ctx.beginPath(); ctx.arc(88, y + 40, 36, 0, Math.PI * 2); ctx.clip();
+    const im = pics.get(r.n);
+    if (im) ctx.drawImage(im, 52, y + 4, 72, 72); else { ctx.fillStyle = p.a; ctx.fillRect(52, y + 4, 72, 72); }
+    ctx.restore();
+    ctx.fillStyle = "#f2e8d5"; ctx.textAlign = "left"; ctx.font = `600 28px ${SANS}`; ctx.fillText(trunc(r.n, 24), 140, y + 37);
+    ctx.globalAlpha *= 0.75; ctx.font = `500 22px ${SANS}`; ctx.fillText(`${fmt(r.plays)} plays`, 140, y + 67);
+  }
+  ctx.globalAlpha = 0.8; ctx.textAlign = "right"; ctx.fillStyle = "#f2e8d5"; ctx.font = `italic 34px ${SERIF}`; ctx.fillText("encore", W - 48, H - 40);
+  ctx.textAlign = "left"; ctx.font = `500 22px ${SANS}`; ctx.globalAlpha = 0.5; ctx.fillText(trunc(userName(), 30), 48, H - 40); ctx.globalAlpha = 1;
+}
+async function renderRace(opts = {}) {
+  STAGE().innerHTML = loading("Lining the artists up…");
+  const year = opts.year || +(String(P.range).match(/^year:(\d+)/) || [])[1] || Math.max(...P.years.map((y) => y.year));
+  const d = await settle(() => api(`/api/play/race?year=${year}`), (x) => []);
+  const pics = new Map();
+  const loadPics = (images) => Promise.all(Object.entries(images).filter(([n, u]) => u && !pics.has(n)).map(([n, u]) => new Promise((done) => {
+    const im = new Image(); im.crossOrigin = "anonymous"; im.onload = () => { pics.set(n, im); done(); }; im.onerror = done; setTimeout(done, 6000); im.src = u; })));
+  await loadPics(d.images);
+  if (P.view !== "race") return;
+  const years = `<div class="p-ranges" style="margin:0">${P.years.slice().reverse().map((y) => `<button data-ry="${y.year}" class="${y.year === year ? "on" : ""}">${y.year}</button>`).join("")}</div>`;
+  const bindYears = () => $$("[data-ry]", STAGE()).forEach((b) => (b.onclick = () => show("race", { year: +b.dataset.ry })));
+  if (d.frames.length < 3) { STAGE().innerHTML = `<div class="p-empty">${year} doesn't have enough weeks yet for a race.${P.years.length > 1 ? years : ""}</div>`; bindYears(); return; }
+  const canRecord = !!(window.MediaRecorder && HTMLCanvasElement.prototype.captureStream);
+  STAGE().innerHTML = `<div class="race-wrap"><canvas id="raceCv" width="720" height="1280" aria-label="Animated chart of your top artists week by week"></canvas>
+    <div class="race-side"><div class="p-kicker">Chart race · ${year}</div><h1 class="serif">Who stayed on top?</h1>
+      <div class="p-actions"><button class="p-cta" id="racePlay">❚❚ Pause</button><button class="p-cta ghost" id="raceAgain">↺ Restart</button>${canRecord ? `<button class="p-cta ghost" id="raceSave">↓ Save video</button>` : ""}</div>
+      <p class="say" style="font-size:13px;opacity:.6" id="raceNote">About ${Math.round((d.frames.length * RACE_STEP) / 1000)} seconds.</p>${P.years.length > 1 ? years : ""}<div class="p-actions"><button class="p-cta ghost" data-game="hub">Back to the crate</button></div></div></div>`;
+  bindYears();
+  const cv = $("#raceCv"), ctx = cv.getContext("2d"), total = (d.frames.length - 1) * RACE_STEP;
+  race = { raf: 0, t: 0, playing: true, last: null, rec: null };
+  const me = race;
+  const tick = (now) => {
+    if (race !== me) return;
+    if (me.playing) me.t += me.last == null ? 0 : Math.min(100, now - me.last);
+    me.last = now;
+    drawRace(ctx, d, pics, me.t);
+    if (me.rec && me.rec.state === "recording" && me.t > total + 2000) me.rec.stop();
+    if (me.t > total + 2500) { me.playing = false; $("#racePlay").textContent = "▶ Play"; }
+    me.raf = requestAnimationFrame(tick);
+  };
+  drawRace(ctx, d, pics, 0);
+  me.raf = requestAnimationFrame(tick);
+  $("#racePlay").onclick = () => { if (me.t > total + 2500) me.t = 0; me.playing = !me.playing; $("#racePlay").textContent = me.playing ? "❚❚ Pause" : "▶ Play"; };
+  $("#raceAgain").onclick = () => { me.t = 0; me.playing = true; $("#racePlay").textContent = "❚❚ Pause"; };
+  if (canRecord) $("#raceSave").onclick = () => {
+    if (me.rec && me.rec.state === "recording") return;
+    const type = ["video/mp4", "video/webm;codecs=vp9", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m));
+    const chunks = [], rec = new MediaRecorder(cv.captureStream(30), { mimeType: type, videoBitsPerSecond: 5e6 });
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    rec.onstop = () => {
+      if (me.cancelled) return;
+      const ext = type.startsWith("video/mp4") ? "mp4" : "webm", name = `encore-chart-race-${year}.${ext}`, blob = new Blob(chunks, { type });
+      const btn = $("#raceSave"), note = $("#raceNote"); btn.disabled = false; btn.textContent = "↓ Save video"; note.textContent = "Your video is ready.";
+      const file = new File([blob], name, { type: type.split(";")[0] }), url = URL.createObjectURL(blob);
+      if (matchMedia("(pointer: coarse)").matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+        note.innerHTML = `Your video is ready. <button class="p-cta" id="raceShare">Share video</button>`;   // phones need a fresh tap to share
+        $("#raceShare").onclick = () => navigator.share({ files: [file] }).catch(() => {});
+      } else { const a = document.createElement("a"); a.href = url; a.download = name; a.click(); toast("Saved " + name); }
+    };
+    me.rec = rec; me.t = 0; me.playing = true; me.last = null;
+    rec.start();
+    $("#raceSave").disabled = true; $("#raceSave").textContent = "● Recording…";
+    $("#raceNote").textContent = "Keep this screen open until it finishes.";
+  };
+}
+
 /* ── wiring ── */
 $("#playBtn").onclick = () => openPlay();
 $("#pClose").onclick = closePlay;
@@ -1235,4 +1379,5 @@ function openDuetFromHash() {
   const wait = setInterval(() => { if (S.status) { clearInterval(wait); openPlay("duet", { code }); } }, 150);
 }
 openDuetFromHash();
+const mixWait = setInterval(() => { if (S.status) { clearInterval(mixWait); resumeMix(); } }, 300);
 addEventListener("hashchange", openDuetFromHash);
