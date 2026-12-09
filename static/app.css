@@ -138,6 +138,14 @@ main { position: relative; z-index: 1; max-width: 1320px; margin: 0 auto; paddin
 .moved .sub { margin: 6px 0 14px; }
 .moved a.btn { text-decoration: none; color: var(--text); }
 
+.cal .d:hover { outline: 1px solid var(--text); }
+.day-nav { display: flex; gap: 8px; }
+.day-nav input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 12px; color: var(--text); font: 16px var(--font); }
+#drawer .day-nav ~ .kpis + div .daybars { margin-top: 8px; }
+#drawer .daybars i { background: var(--accent); }
+#drawer .d-body .row[data-track] .rank { width: 52px; font-size: 11.5px; }
+#drawer .d-body .row:has(.rank) { grid-template-columns: auto 44px minmax(0, 1fr) auto; }
+
 /* fresh pressings */
 .fresh-head { display: flex; align-items: baseline; gap: 12px; margin: 0 2px 10px; }
 .fresh-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
@@ -211,7 +219,7 @@ main { position: relative; z-index: 1; max-width: 1320px; margin: 0 auto; paddin
 /* calendar */
 .cal-wrap { overflow-x: auto; }
 .cal { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: 16px repeat(7, auto); gap: 3px; min-width: 760px; }
-.cal .d { aspect-ratio: 1; border-radius: 3px; background: var(--surface-2); }
+.cal .d { cursor: pointer; aspect-ratio: 1; border-radius: 3px; background: var(--surface-2); }
 .cal .d.out { visibility: hidden; }
 .cal .mo { font-size: 10.5px; color: var(--faint); white-space: nowrap; min-width: 0; overflow: visible; width: 0; }
 
