@@ -42,6 +42,7 @@ DATA = os.path.join(ROOT, "data")
 STATIC = os.path.join(ROOT, "static")
 REDIRECT_URI = "http://%s:%d/callback" % (HOST, PORT)
 SCOPES = "user-read-recently-played user-top-read user-read-currently-playing user-read-playback-state"
+PLAYLIST_SCOPE = "playlist-modify-private"
 POLL_SECONDS = 120          # how often recent plays are pulled from Spotify
 STREAM_MS = 30000           # a play counts as a "stream" at 30s, like Spotify/stats.fm
 DEMO = "--demo" in sys.argv
@@ -155,14 +156,16 @@ class Spotify:
         t = self.tokens
         return bool(t and t.get("refresh_token"))
 
-    def auth_url(self):
+    def auth_url(self, playlists=False):
         verifier = secrets.token_urlsafe(64)[:96]
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
         state = secrets.token_urlsafe(16)
         self.pkce[state] = verifier
+        # the playlist permission is only asked for when you first make a playlist (and kept on later logins)
+        scopes = SCOPES + (" " + PLAYLIST_SCOPE if playlists or self.can_playlist() else "")
         q = urllib.parse.urlencode({
             "client_id": self.client_id, "response_type": "code", "redirect_uri": REDIRECT_URI,
-            "code_challenge_method": "S256", "code_challenge": challenge, "state": state, "scope": SCOPES,
+            "code_challenge_method": "S256", "code_challenge": challenge, "state": state, "scope": scopes,
         })
         return "https://accounts.spotify.com/authorize?" + q
 
@@ -204,6 +207,19 @@ class Spotify:
             t["expires_at"] = time.time() + new.get("expires_in", 3600) - 60
             write_json(TOKEN_PATH, t)
             return t["access_token"]
+
+    def can_playlist(self):
+        return PLAYLIST_SCOPE in ((self.tokens or {}).get("scope") or "")
+
+    def post(self, path, body):
+        req = urllib.request.Request("https://api.spotify.com/v1" + path, data=json.dumps(body).encode(),
+                                     headers={"Authorization": "Bearer " + self.access_token(), "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = r.read()
+                return json.loads(data) if data else None
+        except urllib.error.HTTPError as e:
+            raise SpotifyError(e.code, e.read().decode(errors="replace")[:300])
 
     def get(self, path, params=None, retry=True):
         url = "https://api.spotify.com/v1" + path
@@ -848,6 +864,63 @@ def known_from():
     return 0 if not r or r["source"] == "demo" or (r["source"] == "export" and r["track_id"]) else r["ts"] + 30 * 86400
 
 
+def api_day(q):
+    """Every play on one day, oldest first."""
+    d = date.fromisoformat(q["date"])
+    f = datetime(d.year, d.month, d.day)
+    rows = [dict(r) for r in db().execute("""SELECT ts, track_id, track_name, artist_name, album_name, ms_played, skipped FROM plays
+        WHERE ts>=? AND ts<? ORDER BY ts""", (int(f.timestamp()), int((f + timedelta(days=1)).timestamp())))]
+    return {"date": d.isoformat(), "plays": attach_track_art(rows)}
+
+
+def api_play_race(q):
+    """Running totals for the Chart Race: the top ten artists of the year as they stood at the end of each week."""
+    year = int(q.get("year") or date.today().year)
+    f, t = int(datetime(year, 1, 1).timestamp()), int(datetime(year + 1, 1, 1).timestamp())
+    weeks = {}
+    for r in db().execute(f"""SELECT (ts-?)/604800 w, artist_name, COUNT(*) n FROM plays
+            WHERE ts>=? AND ts<? AND ms_played>={STREAM_MS} GROUP BY w, artist_name""", (f, f, t)):
+        weeks.setdefault(r["w"], {})[r["artist_name"]] = r["n"]
+    totals, frames = {}, []
+    for w in range(min(weeks), max(weeks) + 1) if weeks else []:
+        for a, n in weeks.get(w, {}).items():
+            totals[a] = totals.get(a, 0) + n
+        top = sorted(totals.items(), key=lambda x: (-x[1], x[0]))[:10]
+        frames.append({"ts": min(f + (w + 1) * 604800, t - 1, int(time.time())), "top": [{"artist_name": a, "plays": n} for a, n in top]})
+    names = sorted({x["artist_name"] for fr in frames for x in fr["top"]})
+    art = {r["artist_name"]: r["image"] for r in attach_artist_art([{"artist_name": n} for n in names])}
+    return {"year": year, "frames": frames, "images": art}
+
+
+def make_playlist(o):
+    """Create a private playlist from encore's list of songs. Songs without a Spotify id are searched for."""
+    if DEMO:
+        raise ValueError("Demo songs aren't real, so there's nothing to put in a playlist.")
+    if not sp.connected() or not sp.can_playlist():
+        return {"need_login": "/login?playlists=1"}
+    name, tracks = str(o.get("name") or "encore")[:100], (o.get("tracks") or [])[:100]
+    uris, missing = [], 0
+    try:
+        for t in tracks:
+            tid = str(t.get("track_id") or "")
+            if not re.match(r"^[0-9A-Za-z]{22}$", tid):
+                title, artist = str(t.get("track_name") or ""), str(t.get("artist_name") or "")
+                found = (sp.get("/search", {"q": 'track:"%s" artist:"%s"' % (title.replace('"', ""), artist.replace('"', "")), "type": "track", "limit": 5}) or {})
+                tid = next((x["id"] for x in (found.get("tracks") or {}).get("items") or []
+                            if song_key(x["name"], x["artists"][0]["name"]) == song_key(title, artist)), "")
+            if tid:
+                uris.append("spotify:track:" + tid)
+            else:
+                missing += 1
+        if not uris:
+            raise ValueError("Couldn't find any of these songs on Spotify.")
+        pl = sp.post("/me/playlists", {"name": name, "public": False, "description": "Pressed by encore from your listening history."})
+        sp.post("/playlists/%s/items" % pl["id"], {"uris": uris})
+    except SpotifyError as e:
+        raise ValueError("Spotify refused (%s). Try reconnecting Spotify." % e.status)
+    return {"url": (pl.get("external_urls") or {}).get("spotify"), "added": len(uris), "missing": missing}
+
+
 def api_overview(q):
     f, t = resolve_range(q)
     cur = period_stats(f, t)
@@ -1086,7 +1159,7 @@ def api_insights(q):
     forgotten = [dict(r) for r in c.execute(f"""
         SELECT MAX(track_id) track_id, track_name, artist_name, SUM(ms_played>={STREAM_MS}) plays, MAX(ts) last_ts
         FROM plays GROUP BY song
-        HAVING plays>=12 AND last_ts < ? ORDER BY plays DESC LIMIT 8""", (now - 180 * 86400,))]
+        HAVING plays>=12 AND last_ts < ? ORDER BY plays DESC LIMIT 40""", (now - 180 * 86400,))]
     attach_track_art(forgotten)
 
     loyal = [dict(r) for r in c.execute(f"""
@@ -1694,6 +1767,7 @@ ROUTES = {
     "/api/insights": api_insights, "/api/artist": api_artist, "/api/track": api_track, "/api/search": api_search,
     "/api/offline": lambda q: {"sessions": offline_sessions()},
     "/api/devsync": lambda q: {"background": bool(NODE), "on": bool((read_json(CONFIG_PATH, {}) or {}).get("sync_code")), "last": meta_get("devsync")},
+    "/api/day": api_day, "/api/play/race": api_play_race,
     "/api/now": api_now, "/api/play/eras": api_play_eras, "/api/play/firsts": api_play_firsts,
     "/api/play/profile": api_play_profile, "/api/play/wrap": api_play_wrap, "/api/play/releases": api_play_releases,
     "/api/play/onthisday": api_play_onthisday,
@@ -1751,7 +1825,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/login":
                 if not sp.client_id:
                     return self.redirect("/")
-                return self.redirect(sp.auth_url())
+                return self.redirect(sp.auth_url(q.get("playlists") == "1"))
             if u.path == "/callback":
                 if "error" in q:
                     return self.redirect("/?auth_error=" + urllib.parse.quote(q["error"]))
@@ -1827,6 +1901,11 @@ class Handler(BaseHTTPRequestHandler):
                     write_json(CONFIG_PATH, cfg)
                     meta_set("devsync", None)
                 return self.send(200, {"ok": True})
+            if u.path == "/api/playlist":
+                try:
+                    return self.send(200, make_playlist(json.loads(body or b"{}")))
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
             if u.path == "/api/sync":
                 sync_now.set()
                 return self.send(200, {"ok": True})
