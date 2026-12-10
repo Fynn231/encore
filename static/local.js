@@ -44,6 +44,7 @@ const Local = (() => {
   const pack = (p) => [p.ts, p.tid, p.t, p.a, p.al, p.ms, p.sk, p.sh, p.pl, p.src];
   const unpack = (r) => enrich({ ts: r[0], tid: r[1], t: r[2], a: r[3], al: r[4], ms: r[5], sk: r[6], sh: r[7], pl: r[8], src: r[9] });
   function reindex() {
+    touch();
     plays.sort((x, y) => x.ts - y.ts);
     const best = new Map();
     for (const p of plays) {
@@ -73,9 +74,12 @@ const Local = (() => {
     }
     loaded = true;
   }
-  async function save() { await kvSet("plays", plays.map(pack)); }
+  // `ver` changes whenever data does, so cached results are thrown away (see handle())
+  let ver = 0;
+  const touch = () => { ver++; };
+  async function save() { touch(); await kvSet("plays", plays.map(pack)); }
   let artSaveT;
-  function saveArtSoon() { clearTimeout(artSaveT); artSaveT = setTimeout(() => kvSet("art", Object.fromEntries(art)), 1500); }
+  function saveArtSoon() { touch(); clearTimeout(artSaveT); artSaveT = setTimeout(() => kvSet("art", Object.fromEntries(art)), 1500); }
 
   /* ── album art via Spotify's public oEmbed (no login, CORS-enabled) ── */
   const artQueue = new Set();
@@ -273,12 +277,102 @@ const Local = (() => {
     if (offline.some((s) => start < s.end && end > s.start)) throw new Error("That overlaps a session you've already added.");
     offline = [...offline, { id: start, start, end, ms }];
     offlineGone = offlineGone.filter((i) => i !== start);
+    touch();
     await kvSet("offline", offline); await kvSet("offlineGone", offlineGone);
     return { sessions: offlineSessions() };
   }
 
+  /* vibes: keep in step with period_features() in server.py (tests/test_engines.mjs checks they agree) */
+  const r3 = (x) => Math.floor(x * 1000 + 0.5) / 1000;
+  const NIGHT = new Set([22, 23, 0, 1, 2, 3, 4]);
+  const byCount = (m) => [...m].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  function basic(rows) {
+    const hours = Array(24).fill(0), songs = new Map(), artists = new Map(), days = new Set();
+    let ms = 0, streams = 0, wknd = 0;
+    for (const p of rows) {
+      hours[p.h] += p.ms; ms += p.ms; days.add(p.d); if (p.w >= 5) wknd += p.ms;
+      if (p.st) { streams++; songs.set(p.k, (songs.get(p.k) || 0) + 1); artists.set(p.a, (artists.get(p.a) || 0) + 1); }
+    }
+    const share = (hs) => (ms ? r3(hs.reduce((n, h) => n + hours[h], 0) / ms) : 0), range = (a, b) => Array.from({ length: b - a }, (_, i) => a + i);
+    const top = [...artists.values()].sort((a, b) => b - a);
+    return { ms, streams, days: days.size, songs: songs.size, artists: artists.size, hours, night: share([...NIGHT]), morning: share(range(5, 12)),
+      afternoon: share(range(12, 18)), evening: share(range(18, 22)), weekend: ms ? r3(wknd / ms) : 0, repeat: songs.size ? r3(streams / songs.size) : 0,
+      top1: streams ? r3(top[0] / streams) : 0, top5: streams ? r3(top.slice(0, 5).reduce((a, b) => a + b, 0) / streams) : 0,
+      per_day: days.size ? Math.floor(ms / days.size + 0.5) : 0, _artists: artists, _songs: songs };
+  }
+  let lifeMemo = null;
+  function lifetime() {
+    if (lifeMemo && lifeMemo.v === ver) return lifeMemo.r;
+    const b = basic(plays), firstSong = new Map(), firstArtist = new Map();
+    for (const p of plays) if (p.st) { if (!firstSong.has(p.k) || p.ts < firstSong.get(p.k)) firstSong.set(p.k, p.ts); if (!firstArtist.has(p.a) || p.ts < firstArtist.get(p.a)) firstArtist.set(p.a, p.ts); }
+    lifeMemo = { v: ver, r: { base: { night: b.night, repeat: b.repeat, top5: b.top5, per_day: b.per_day }, firstSong, firstArtist } };
+    return lifeMemo.r;
+  }
+  function periodFeatures(f, t) {
+    const rows = slice(f, t);
+    if (!rows.length) return { empty: true, from: f, to: t };
+    const life = lifetime(), span = t - f, cur = basic(rows), prev = basic(slice(f - span, f)), kf = Math.max(f, knownFrom());
+    const streams = rows.filter((p) => p.st), name = new Map();
+    for (const p of streams) { const n = name.get(p.k); if (!n) name.set(p.k, [p.t, p.a, p.tid || null]); else if (p.tid && !n[2]) n[2] = p.tid; }
+    const isNew = (ts) => ts != null && ts >= kf && ts < t;
+    const newSongs = [...cur._songs.keys()].filter((s) => isNew(life.firstSong.get(s)));
+    const newArtists = byCount(cur._artists).map(([a]) => a).filter((a) => isNew(life.firstArtist.get(a)));
+    const before = new Map();
+    for (const p of slice(0, f)) if (p.st) { const b = before.get(p.a); before.set(p.a, [b ? Math.max(b[0], p.ts) : p.ts, (b ? b[1] : 0) + 1]); }
+    const firstIn = new Map();
+    for (const p of streams) if (!firstIn.has(p.a)) firstIn.set(p.a, p.ts);
+    const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+    const comebacks = [...cur._artists].filter(([a]) => before.has(a) && before.get(a)[1] >= 10 && firstIn.get(a) - before.get(a)[0] >= 60 * DAY_S)
+      .map(([a, n]) => ({ artist_name: a, plays: n, gap_days: Math.floor((firstIn.get(a) - before.get(a)[0]) / DAY_S) })).sort((x, y) => y.plays - x.plays || cmp(x.artist_name, y.artist_name)).slice(0, 3);
+    const pa = prev._artists;
+    const rising = [...cur._artists].filter(([a, n]) => n >= 8 && n >= 2 * (pa.get(a) || 0)).map(([a, n]) => ({ artist_name: a, plays: n, prev: pa.get(a) || 0 }))
+      .sort((x, y) => (y.plays - y.prev) - (x.plays - x.prev) || cmp(x.artist_name, y.artist_name)).slice(0, 3);
+    const fading = [...pa].filter(([a, n]) => n >= 10 && (cur._artists.get(a) || 0) * 3 <= n).map(([a, n]) => ({ artist_name: a, plays: cur._artists.get(a) || 0, prev: n }))
+      .sort((x, y) => (y.prev - y.plays) - (x.prev - x.plays) || cmp(x.artist_name, y.artist_name)).slice(0, 3);
+    const weeks = new Map();
+    for (const p of streams) { const k = p.k + "\u0000" + Math.floor(p.ts / 604800); weeks.set(k, (weeks.get(k) || 0) + 1); }
+    let ob = null;
+    for (const [k, n] of weeks) { const [s, w] = k.split("\u0000"); if (!ob || n > ob[2] || (n === ob[2] && (s < ob[0] || (s === ob[0] && +w < ob[1])))) ob = [s, +w, n]; }
+    const sess = [];
+    let start = null, end = null;
+    for (const p of rows) { const s0 = p.ts - p.ms / 1000; if (end == null || s0 - end > 1200) { if (end != null) sess.push(end - start); start = s0; } end = p.ts; }
+    sess.push(end - start);
+    const days = new Map();
+    for (const p of rows) days.set(p.d, (days.get(p.d) || 0) + p.ms);
+    const peak = [...days].sort((a, b) => b[1] - a[1] || cmp(a[0], b[0]))[0];
+    const sk = rows.filter((p) => p.sk != null);
+    const out = {};
+    for (const k of Object.keys(cur)) if (k[0] !== "_") out[k] = cur[k];
+    return Object.assign(out, {
+      from: f, to: t, span_days: Math.max(1, Math.floor(span / DAY_S + 0.5)),
+      top_artists: byCount(cur._artists).slice(0, 5).map(([a, n]) => ({ artist_name: a, plays: n })),
+      top_songs: byCount(cur._songs).slice(0, 5).map(([s, n]) => ({ track_id: name.get(s)[2], track_name: name.get(s)[0], artist_name: name.get(s)[1], plays: n })),
+      new_songs: newSongs.length, new_song_share: cur.streams ? r3(newSongs.reduce((n, s) => n + cur._songs.get(s), 0) / cur.streams) : 0,
+      new_artists: newArtists.length, new_artist_names: newArtists.slice(0, 3), comebacks, rising, fading,
+      obsession: ob ? { track_name: name.get(ob[0])[0], artist_name: name.get(ob[0])[1], plays: ob[2] } : null,
+      sessions: sess.length, longest_session: Math.floor(Math.max(...sess) + 0.5), avg_session: Math.floor(sess.reduce((a, b) => a + b, 0) / sess.length + 0.5),
+      peak_hour: cur.hours.indexOf(Math.max(...cur.hours)), peak_day: { date: peak[0], ms: peak[1] },
+      skip_rate: sk.length ? r3(sk.reduce((n, p) => n + p.sk, 0) / sk.length) : null,
+      prev: { ms: prev.ms, streams: prev.streams, artists: prev.artists, night: prev.night, repeat: prev.repeat, per_day: prev.per_day },
+      base: life.base, known_from: knownFrom(),
+    });
+  }
   /* ── endpoints ── */
   const R = {};
+  R["play/period"] = (q) => { const [f, t] = resolveRange(q); return periodFeatures(f, t); };
+  R["play/months"] = (q) => {
+    const n = Math.min(+q.n || 12, 36), out = [];
+    if (!plays.length) return { months: [] };
+    const first = new Date(plays[0].ts * 1000); first.setDate(1); first.setHours(0, 0, 0, 0);
+    const d = new Date(plays[plays.length - 1].ts * 1000); d.setDate(1); d.setHours(0, 0, 0, 0);
+    while (d >= first && out.length < n) {
+      const next = new Date(d.getFullYear(), d.getMonth() + 1, 1), m = periodFeatures(d / 1000, next / 1000);
+      if (!m.empty) { m.label = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; out.push(m); }
+      d.setMonth(d.getMonth() - 1);
+    }
+    return { months: out.reverse() };
+  };
+
   R.status = () => {
     let ex = 0, demo = 0;
     let api = 0, lb = 0;
@@ -734,6 +828,7 @@ const Local = (() => {
         await save();
         offlineGone = [...new Set([...offlineGone, ...(Array.isArray(obj.offline_deleted) ? obj.offline_deleted : []).filter(Number.isInteger)])];
         offline = offline.filter((s) => !offlineGone.includes(s.id));
+        touch();
         await kvSet("offline", offline); await kvSet("offlineGone", offlineGone);
         for (const s of Array.isArray(obj.offline) ? obj.offline : []) if (s && !offlineGone.includes(s.start)) await offlineAdd(s).catch(() => {});
         return { added: r.added, merged: r.merged, dup: r.dup, files: 1 };
@@ -790,7 +885,7 @@ const Local = (() => {
     reindex();
     await save();
   }
-  async function wipe() { dispatchEvent(new Event("encore:wiped")); offline = []; offlineGone = []; await kvSet("offline", []); await kvSet("offlineGone", []); plays = []; art = new Map(); artistImg = new Map(); await kvSet("plays", []); await kvSet("art", {}); await kvSet("artistImg", {}); await kvSet("top", null); setTok(null); ["encoreLastImport", "encoreLastSync", "encoreSpUser"].forEach((k) => localStorage.removeItem(k)); spUser = null; disconnectLB(); }
+  async function wipe() { touch(); dispatchEvent(new Event("encore:wiped")); offline = []; offlineGone = []; await kvSet("offline", []); await kvSet("offlineGone", []); plays = []; art = new Map(); artistImg = new Map(); await kvSet("plays", []); await kvSet("art", {}); await kvSet("artistImg", {}); await kvSet("top", null); setTok(null); ["encoreLastImport", "encoreLastSync", "encoreSpUser"].forEach((k) => localStorage.removeItem(k)); spUser = null; disconnectLB(); }
 
   /* ── Spotify connect (invite-only: Spotify lets an unapproved app sign in only the accounts its owner adds) ── */
   const CID = (window.ENCORE_CONFIG || {}).spotifyClientId;
@@ -929,8 +1024,9 @@ const Local = (() => {
       const top = [...totals].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 10);
       frames.push({ ts: Math.min(f + (w + 1) * 604800, t - 1, now()), top: top.map(([artist_name, plays]) => ({ artist_name, plays })) });
     }
-    const names = [...new Set(frames.flatMap((fr) => fr.top.map((x) => x.artist_name)))];
-    return { year, frames, images: Object.fromEntries(artistArt(names.map((artist_name) => ({ artist_name }))).map((r) => [r.artist_name, r.image])) };
+    const names = [...new Set(frames.flatMap((fr) => fr.top.map((x) => x.artist_name)))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), series = {};
+    for (const n of names) { let run = 0; series[n] = []; for (let w = Math.min(...keys); keys.length && w <= Math.max(...keys); w++) { run += (weeks.get(w) || new Map()).get(n) || 0; series[n].push(run); } }
+    return { year, frames, series, images: Object.fromEntries(artistArt(names.map((artist_name) => ({ artist_name }))).map((r) => [r.artist_name, r.image])) };
   };
   async function makePlaylist(o) {
     if (plays.some((p) => p.src === "demo")) throw new Error("Demo songs aren't real, so there's nothing to put in a playlist.");
@@ -1084,6 +1180,8 @@ const Local = (() => {
   function disconnectLB() { lbGen++; ["encoreLB", "encoreLBLast", "encoreLBSync", "encoreLBBackfill"].forEach((k) => localStorage.removeItem(k)); }
 
   /* ── router ── */
+  const memo = new Map(), CACHED = new Set(["overview", "top", "timeline", "clock", "calendar", "insights", "years", "artist", "track", "day", "play/eras",
+    "play/profile", "play/wrap", "play/releases", "play/onthisday", "play/race", "play/period", "play/months"]);
   async function handle(path, opts = {}) {
     await load();
     const u = new URL(path, location.href), route = u.pathname.replace(/^.*\/api\//, ""), q = Object.fromEntries(u.searchParams);
@@ -1099,10 +1197,19 @@ const Local = (() => {
     if (route === "local/lb/sync") return { ok: true, added: await syncLB() };
     if (route === "local/lb/disconnect") { disconnectLB(); return { ok: true }; }
     if (route === "offline") return opts.method === "POST" ? offlineAdd(JSON.parse(opts.body)) : { sessions: offlineSessions() };
-    if (route === "offline/delete") { const { id } = JSON.parse(opts.body); offline = offline.filter((s) => s.id !== id); offlineGone = [...new Set([...offlineGone, id])]; await kvSet("offline", offline); await kvSet("offlineGone", offlineGone); return { sessions: offlineSessions() }; }
+    if (route === "offline/delete") { const { id } = JSON.parse(opts.body); offline = offline.filter((s) => s.id !== id); offlineGone = [...new Set([...offlineGone, id])]; touch(); await kvSet("offline", offline); await kvSet("offlineGone", offlineGone); return { sessions: offlineSessions() }; }
     if (route === "sync") { const added = (await syncRecent()) + (await syncLB()); return { ok: true, added }; }
     if (route === "logout" || route === "config") return { ok: true };
     const fn = R[route];
+    if (fn && CACHED.has(route)) {   // heavy pages: reuse the last answer until the data changes (or the minute does)
+      const key = route + "?" + u.searchParams.toString(), stamp = ver + ":" + Math.floor(Date.now() / 60000), hit = memo.get(key);
+      const copy = (x) => (typeof structuredClone === "function" ? structuredClone(x) : JSON.parse(JSON.stringify(x)));
+      if (hit && hit.stamp === stamp) return copy(hit.r);
+      const r = fn(q);
+      if (memo.size > 200) memo.clear();
+      memo.set(key, { stamp, r });
+      return copy(r);
+    }
     if (!fn) throw new Error("Unknown endpoint " + route);
     return fn(q);
   }

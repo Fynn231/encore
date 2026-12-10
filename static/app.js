@@ -498,7 +498,7 @@ async function loadAll() {
   renderTopArtists(ta.items); renderTopTracks(tt.items); renderAlbums(al.items);
   renderClock(clock.grid); renderSide(ins); renderInsights(ins); renderRecent(rec.items);
   renderCalYears(yrs.years); renderNow();
-  loadFresh(); loadSpTop(); loadOffline();
+  loadFresh(); loadSpTop(); loadOffline(); loadVibe();
   loadCalendar();
 }
 
@@ -608,12 +608,59 @@ async function openTrack(id, name, artist) {
   areaChart($("#dchart"), t.history, { metric: "plays", id: "dg" });
 }
 
+/* ── the vibe: what the selected range felt like, month by month, and what's changing ── */
+const vibeHTML = (v) => `<h2 class="vibe-title">${esc(v.title)}</h2><p class="vibe-tag">${esc(v.tagline)}</p>
+  ${v.tags.length ? `<div class="vibe-chips">${v.tags.map((t) => `<span>${esc(t)}</span>`).join("")}</div>` : ""}
+  <div class="vibe-lines">${v.lines.map((l) => `<div><span>${esc(l.k)}</span><p>${esc(l.t)}</p></div>`).join("")}</div>`;
+const monthRange = (label) => { const [y, m] = label.split("-").map(Number); return [new Date(y, m - 1, 1) / 1000, new Date(y, m, 1) / 1000]; };
+async function loadVibe() {
+  const el = $("#vibe"), range = S.range;
+  if (el.hidden && !el.dataset.tried) { el.dataset.tried = 1; el.hidden = false; el.innerHTML = `<div class="skeleton" style="height:420px"></div>`; }   // hold its space so the page doesn't jump
+  try {
+    const [f, mo] = await Promise.all([api(`/api/play/period?${q()}`), api(`/api/play/months?n=12`)]);
+    if (range !== S.range) return;
+    const nm = Vibes.norm(mo.months), v = Vibes.read(f, f.span_days >= 20 && f.span_days <= 40 ? nm : null);
+    if (v.empty) { el.hidden = true; return; }
+    S.months = mo.months;
+    const label = ($("#ranges .on") || {}).textContent || "";
+    const months = mo.months.slice(-12), mx = Math.max(1, ...months.map((m) => m.per_day)), tr = Vibes.trends(mo.months);
+    el.innerHTML = `<div class="eyebrow">The vibe${label ? " · " + esc(label) : ""}</div>${vibeHTML(v).replace('class="vibe-lines"', 'class="vibe-lines clamp"')}
+      ${v.lines.length > 4 ? `<button class="btn vibe-more" id="vibeMore">Read the full vibe</button>` : ""}
+      ${months.length > 1 ? `<div class="card-head tight"><div><h2>Month by month</h2><p class="sub">Each month's mood. Tap one for its full story.</p></div></div>
+      <div class="vibe-months">${months.map((m) => { const r = Vibes.read(m, nm), a = (m.top_artists || [])[0]; return `<button class="vm" data-month="${m.label}">
+        <span class="vm-m">${Vibes.monthName(m.label, true)} ${m.label.slice(2, 4)}</span><b>${esc(r.title)}</b><span class="vm-s">${fmtHours(m.ms)}${a ? " · " + esc(a.artist_name) : ""}</span>
+        <i style="transform:scaleX(${(m.per_day / mx).toFixed(3)})"></i></button>`; }).join("")}</div>` : ""}
+      ${tr.length ? `<div class="vibe-trends"><h3>What's changing</h3><ul>${tr.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></div>` : ""}`;
+    el.hidden = false;
+    const more = $("#vibeMore");
+    if (more) more.onclick = () => { $(".vibe-lines.clamp", el).classList.remove("clamp"); more.remove(); };
+  } catch (e) { el.hidden = true; }
+}
+async function openMonth(label) {
+  const m = (S.months || []).find((x) => x.label === label);
+  if (!m) return;
+  const [f, t] = monthRange(label), r = `range=custom&from=${Math.floor(f)}&to=${Math.floor(t)}`;
+  openDrawer(`<div class="d-body" style="padding-top:60px"><div class="skeleton" style="height:240px"></div></div>`);
+  const [ta, tt] = await Promise.all([api(`/api/top?kind=artists&limit=5&${r}`), api(`/api/top?kind=tracks&limit=8&${r}`)]);
+  const v = Vibes.read(m, Vibes.norm(S.months)), A = ta.items[0], name = new Date(f * 1000).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  openDrawer(`<div class="d-hero"><div class="bg" style="${A && A.image ? `background-image:url('${esc(A.image)}')` : `background:${placeholderBg(name)}`}"></div>
+      <div><div class="eyebrow">${esc(name)}</div><h1>${esc(v.title)}</h1><p>${esc(v.tagline)}</p></div></div>
+    <div class="d-body">
+      ${v.tags.length ? `<div class="vibe-chips">${v.tags.map((x) => `<span>${esc(x)}</span>`).join("")}</div>` : ""}
+      <div class="vibe-lines one">${v.lines.map((l) => `<div><span>${esc(l.k)}</span><p>${esc(l.t)}</p></div>`).join("")}</div>
+      <div><h3>Top songs</h3>${tt.items.map((x, i) => `<div class="row" data-track="${esc(x.track_id || "")}" data-name="${esc(x.track_name)}" data-artist="${esc(x.artist_name)}"><div class="rank">${i + 1}</div>${art(x.image, x.track_name)}<div style="min-width:0"><div class="t1">${esc(x.track_name)}</div><div class="t2">${esc(x.artist_name)}</div></div><div class="metric"><div class="m1">${fmt(x.plays)}</div></div></div>`).join("")}</div>
+      <div><h3>Top artists</h3>${ta.items.map((x, i) => `<div class="row" data-artist-open="${esc(x.artist_name)}"><div class="rank">${i + 1}</div>${art(x.image, x.artist_name, "round")}<div style="min-width:0"><div class="t1">${esc(x.artist_name)}</div></div><div class="metric"><div class="m1">${fmt(x.plays)}</div></div></div>`).join("")}</div>
+    </div>`);
+}
+
 /* ── pick any day ── */
 const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const dayStep = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return isoDay(d); };
 async function openDay(iso) {
   openDrawer(`<div class="d-body" style="padding-top:60px"><div class="skeleton" style="height:240px"></div></div>`);
-  const [w, day] = await Promise.all([api(`/api/play/wrap?kind=day&date=${iso}`), api(`/api/day?date=${iso}`)]);
+  const dayFrom = Math.floor(new Date(iso + "T00:00:00") / 1000), dayTo = Math.floor(new Date(dayStep(iso, 1) + "T00:00:00") / 1000);
+  const [w, day, pf] = await Promise.all([api(`/api/play/wrap?kind=day&date=${iso}`), api(`/api/day?date=${iso}`), api(`/api/play/period?range=custom&from=${dayFrom}&to=${dayTo}`)]);
+  const vibe = Vibes.read(pf), sess = Vibes.sessions(day.plays);
   const date = new Date(iso + "T12:00:00"), today = isoDay(new Date());
   const nav = `<div class="day-nav"><button class="btn" data-day="${dayStep(iso, -1)}">←</button><input type="date" id="dayPick" value="${iso}" max="${today}" aria-label="Choose a day"><button class="btn" data-day="${dayStep(iso, 1)}" ${iso >= today ? "disabled" : ""}>→</button></div>`;
   const title = date.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
@@ -625,8 +672,10 @@ async function openDay(iso) {
     <div class="d-body">${nav}
       <div class="kpis"><div class="kpi"><div class="label">Listening</div><div class="value">${fmtHours(w.ms)}</div></div><div class="kpi"><div class="label">Streams</div><div class="value">${fmt(w.plays)}</div></div><div class="kpi"><div class="label">Artists</div><div class="value">${fmt(w.artists)}</div></div></div>
       <div><h3>Hour by hour</h3><div class="daybars">${w.hours.map((v, h) => `<i data-tip="<b>${fmtMin(v)} min</b><span>${hourLabel(h)}</span>" style="height:${Math.max(2, (v / mx) * 100)}%"></i>`).join("")}</div><div class="daybars-l"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div></div>
-      <div><h3>Everything you played · ${fmt(day.plays.length)}</h3>${day.plays.map((t) => `
-        <div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}"><div class="rank">${time(t.ts).replace(" ", "")}</div>${art(t.image, t.track_name)}<div style="min-width:0"><div class="t1">${esc(t.track_name)}</div><div class="t2">${esc(t.artist_name)}</div></div><div class="metric"><div class="m2">${t.ms_played < 30000 ? "skipped" : fmtDur(t.ms_played)}</div></div></div>`).join("")}</div>
+      ${vibe.empty ? "" : `<div class="vibe-day"><div class="eyebrow">The vibe</div><h2 class="vibe-title">${esc(vibe.title)}</h2><p class="vibe-tag">${esc(vibe.tagline)}</p>
+        <div class="vibe-lines one">${vibe.lines.filter((l) => l.k !== "Sessions").map((l) => `<div><span>${esc(l.k)}</span><p>${esc(l.t)}</p></div>`).join("")}</div></div>`}
+      <div><h3>${fmt(sess.length)} ${sess.length === 1 ? "session" : "sessions"} · ${fmt(day.plays.length)} plays</h3>${sess.map((s) => `<div class="sess"><b>${esc(s.name)}</b><span>${time(s.start)} to ${time(s.end)} · ${esc(s.line)}</span></div>` + day.plays.filter((t) => t.ts >= s.start && t.ts <= s.end).map((t) => `
+        <div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}"><div class="rank">${time(t.ts).replace(" ", "")}</div>${art(t.image, t.track_name)}<div style="min-width:0"><div class="t1">${esc(t.track_name)}</div><div class="t2">${esc(t.artist_name)}</div></div><div class="metric"><div class="m2">${t.ms_played < 30000 ? "skipped" : fmtDur(t.ms_played)}</div></div></div>`).join("")).join("")}</div>
     </div>`);
   $("#dayPick").onchange = (e) => e.target.value && openDay(e.target.value);
 }
@@ -862,6 +911,8 @@ document.addEventListener("click", (e) => {
   if (mb) { const k = mb.dataset.more; S.expanded[k] = !S.expanded[k]; mb.textContent = S.expanded[k] ? "Show top 10" : "Show top 50"; refreshList(k); return; }
   const cy = t.closest("#calYears button");
   if (cy) { S.calYear = cy.dataset.v; $$("#calYears button").forEach((b) => b.classList.toggle("on", b === cy)); loadCalendar(); return; }
+  const vm = t.closest("[data-month]");
+  if (vm) return openMonth(vm.dataset.month);
   const dy = t.closest("[data-day]");
   if (dy) { hideTip(); return openDay(dy.dataset.day); }
   const ao = t.closest("[data-artist-open]");

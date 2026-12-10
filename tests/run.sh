@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs every encore check. Usage: tests/run.sh   (exits non-zero if anything fails)
+set -e
+cd "$(dirname "$0")/.."
+python3 -m py_compile server.py
+for f in static/*.js sync/*.js sync/*.mjs; do node --check "$f"; done
+node tests/test_vibes.mjs
+WORK=$(mktemp -d)
+python3 -I tests/engines_py.py "$WORK"
+node tests/engines_js.mjs "$WORK"
+echo "all checks passed"
