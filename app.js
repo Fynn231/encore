@@ -776,7 +776,7 @@ function showLocalSetup(st = S.status || {}) {
   el.innerHTML = `<div class="setup-box">
     <div class="brand"><span class="disc"></span>encore</div>
     <h1>Your whole Spotify history, finally worth looking at.</h1>
-    <p class="lede">Stats, a story about your year, and games made from everything you've ever played. It all runs in your browser, so <b>your listening history stays private to you</b>.</p>
+    <p class="lede">Stats, a story about your year, and games made from everything you've ever played. It all runs in your browser, so <b>your listening history stays private to you</b>. <a href="about.html">What is encore?</a></p>
     ${(window.ENCORE_CONFIG || {}).syncUrl ? `<div class="step"><div class="n">⇄</div><div>
       <h3>Already use encore on another device?</h3>
       <p>Turn on device sync there, then paste its code here to bring everything over.</p>
@@ -931,6 +931,7 @@ document.addEventListener("click", (e) => {
     $("#menu").hidden = true;
     const a = act.dataset.act;
     if (a === "install") installHelp();
+    if (a === "about") { location.href = "about.html"; return; }
     if (a === "backup") backupData();
     if (a === "devsync" && window.openDeviceSync) openDeviceSync();
     if (a === "lb") {
@@ -978,7 +979,7 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   MODE = await detectMode();
   if (MODE === "local") {
     document.body.classList.add("local");
-    $("#menu").innerHTML = `<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button><button data-act="devsync" hidden>Sync my devices…</button><button data-act="backup">Back up my data…</button>
+    $("#menu").innerHTML = `<button data-act="about">About encore</button><button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button><button data-act="devsync" hidden>Sync my devices…</button><button data-act="backup">Back up my data…</button>
       <button data-act="demo">Load demo data</button><button data-act="wipe" class="danger">Delete my data from this device</button>`;
     if ("serviceWorker" in navigator) {
       // when an updated version takes over, reload once so old and new files never mix (skipped on a first-ever visit)
