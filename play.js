@@ -1261,31 +1261,44 @@ function resumeMix() {   // back from Spotify's permission page: reopen the reco
 /* ── Chart Race: your top artists climbing through the year, drawn on a canvas so it can be saved as a video ── */
 let race = null;
 function stopRace() { if (race) { cancelAnimationFrame(race.raf); if (race.rec && race.rec.state !== "inactive") { race.cancelled = true; race.rec.stop(); } race = null; } }
-const RACE_STEP = 520;   // milliseconds per week
-function drawRace(ctx, d, pics, ms) {
-  const W = 720, H = 1280, frames = d.frames, pos = Math.max(0, Math.min(frames.length - 1, ms / RACE_STEP));
-  const i = Math.floor(pos), k = pos - i, a = frames[i], b = frames[Math.min(i + 1, frames.length - 1)];
-  const ease = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
-  const names = new Set([...a.top, ...b.top].map((x) => x.artist_name));
-  const at = (fr, n) => { const j = fr.top.findIndex((x) => x.artist_name === n); return j < 0 ? [10.6, 0] : [j, fr.top[j].plays]; };
-  const rows = [...names].map((n) => { const [ra, va] = at(a, n), [rb, vb] = at(b, n); return { n, rank: ra + (rb - ra) * ease, plays: va && vb ? va + (vb - va) * ease : va || vb }; });
-  const max = Math.max(1, ...rows.map((r) => r.plays));
+const RACE_STEP = 650;   // milliseconds per week
+const raceState = () => ({ y: new Map(), max: 0, t: null });
+// Values glide between weeks (linear), and each bar's position eases toward its new rank, so nothing jumps or stops.
+function drawRace(ctx, d, pics, ms, st = raceState()) {
+  const W = 720, H = 1280, n = d.frames.length, pos = Math.max(0, Math.min(n - 1, ms / RACE_STEP)), i = Math.floor(pos), k = pos - i, j = Math.min(i + 1, n - 1);
+  const rows = [];
+  // values grow smoothly; places follow the coming week's standings, so close rivals swap once a week instead of jittering
+  for (const name in d.series) { const s = d.series[name], v = s[i] + (s[j] - s[i]) * k; if (v > 0) rows.push({ n: name, v, w: s[j] }); }
+  rows.sort((a, b) => b.w - a.w || (a.n < b.n ? -1 : 1));
+  if (st.t == null || ms < st.t) { st.y.clear(); st.max = 0; st.t = ms; }
+  const dt = ms - st.t, ease = 1 - Math.exp(-dt / 120), cap = dt / 50, first = !st.y.size;   // cap: at most one place per 50ms, so big climbs slide
+  st.t = ms;
+  rows.forEach((r, idx) => {
+    const target = Math.min(idx, 11), cur = st.y.has(r.n) ? st.y.get(r.n) : first ? target : 11;
+    r.rank = cur + Math.max(-cap, Math.min(cap, (target - cur) * ease)); st.y.set(r.n, r.rank);
+  });
+  const mx = Math.max(1, ...rows.map((r) => r.v));
+  st.max = st.max ? st.max + (mx - st.max) * Math.min(1, ease * 1.6) : mx;
+  const max = Math.max(1, st.max);
   ctx.fillStyle = "#0f0d0c"; ctx.fillRect(0, 0, W, H);
   ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
   ctx.fillStyle = "#f2e8d5"; ctx.globalAlpha = 0.6; ctx.font = `800 22px ${SANS}`; ctx.fillText(`THE CHART RACE · ${d.year}`, 48, 76); ctx.globalAlpha = 1;
-  ctx.font = `500 96px ${SERIF}`; ctx.fillText(new Date((a.ts - 86400) * 1000).toLocaleDateString(undefined, { month: "long" }), 44, 180);
-  ctx.fillStyle = "#ff7a45"; ctx.fillRect(48, 206, (W - 96) * ((pos + 1) / frames.length), 6);
-  for (const r of rows.sort((x, y) => y.rank - x.rank)) {
-    if (r.rank > 10.2) continue;
-    const y = 236 + r.rank * 92, w = 130 + (W - 96 - 130) * (r.plays / max), p = pal(r.n);
-    ctx.globalAlpha = Math.max(0, Math.min(1, (9.8 - r.rank) / 0.8));
+  const ts = d.frames[i].ts + (d.frames[j].ts - d.frames[i].ts) * k - 3 * 86400;
+  ctx.font = `500 96px ${SERIF}`; ctx.fillText(new Date(ts * 1000).toLocaleDateString(undefined, { month: "long" }), 44, 180);
+  ctx.fillStyle = "rgba(242,232,213,.12)"; ctx.fillRect(48, 206, W - 96, 6);
+  ctx.fillStyle = "#ff7a45"; ctx.fillRect(48, 206, (W - 96) * (n > 1 ? pos / (n - 1) : 1), 6);
+  for (let q = rows.length - 1; q >= 0; q--) {
+    const r = rows[q];
+    if (r.rank > 10.2 || r.v <= 0) continue;
+    const y = 236 + r.rank * 92, w = 130 + (W - 96 - 130) * Math.min(1, r.v / max), p = pal(r.n);
+    ctx.globalAlpha = Math.max(0, Math.min(1, (9.9 - r.rank) / 0.7));
     ctx.fillStyle = p.b; ctx.beginPath(); ctx.roundRect(48, y, w, 80, 40); ctx.fill();
     ctx.save(); ctx.beginPath(); ctx.arc(88, y + 40, 36, 0, Math.PI * 2); ctx.clip();
     const im = pics.get(r.n);
     if (im) ctx.drawImage(im, 52, y + 4, 72, 72); else { ctx.fillStyle = p.a; ctx.fillRect(52, y + 4, 72, 72); }
     ctx.restore();
-    ctx.fillStyle = "#f2e8d5"; ctx.textAlign = "left"; ctx.font = `600 28px ${SANS}`; ctx.fillText(trunc(r.n, 24), 140, y + 37);
-    ctx.globalAlpha *= 0.75; ctx.font = `500 22px ${SANS}`; ctx.fillText(`${fmt(r.plays)} plays`, 140, y + 67);
+    ctx.fillStyle = "#f2e8d5"; ctx.font = `600 28px ${SANS}`; ctx.fillText(trunc(r.n, 24), 140, y + 37);
+    ctx.globalAlpha *= 0.75; ctx.font = `500 22px ${SANS}`; ctx.fillText(`${fmt(Math.round(r.v))} plays`, 140, y + 67);
   }
   ctx.globalAlpha = 0.8; ctx.textAlign = "right"; ctx.fillStyle = "#f2e8d5"; ctx.font = `italic 34px ${SERIF}`; ctx.fillText("encore", W - 48, H - 40);
   ctx.textAlign = "left"; ctx.font = `500 22px ${SANS}`; ctx.globalAlpha = 0.5; ctx.fillText(trunc(userName(), 30), 48, H - 40); ctx.globalAlpha = 1;
@@ -1309,21 +1322,21 @@ async function renderRace(opts = {}) {
       <p class="say" style="font-size:13px;opacity:.6" id="raceNote">About ${Math.round((d.frames.length * RACE_STEP) / 1000)} seconds.</p>${P.years.length > 1 ? years : ""}<div class="p-actions"><button class="p-cta ghost" data-game="hub">Back to the crate</button></div></div></div>`;
   bindYears();
   const cv = $("#raceCv"), ctx = cv.getContext("2d"), total = (d.frames.length - 1) * RACE_STEP;
-  race = { raf: 0, t: 0, playing: true, last: null, rec: null };
+  race = { raf: 0, t: 0, playing: true, last: null, rec: null, st: raceState(), dirty: true };
   const me = race;
   const tick = (now) => {
     if (race !== me) return;
     if (me.playing) me.t += me.last == null ? 0 : Math.min(100, now - me.last);
     me.last = now;
-    drawRace(ctx, d, pics, me.t);
+    if (me.playing || me.dirty) { drawRace(ctx, d, pics, me.t, me.st); me.dirty = false; }   // nothing to redraw while paused
     if (me.rec && me.rec.state === "recording" && me.t > total + 2000) me.rec.stop();
     if (me.t > total + 2500) { me.playing = false; $("#racePlay").textContent = "▶ Play"; }
     me.raf = requestAnimationFrame(tick);
   };
-  drawRace(ctx, d, pics, 0);
+  drawRace(ctx, d, pics, 0, me.st);
   me.raf = requestAnimationFrame(tick);
-  $("#racePlay").onclick = () => { if (me.t > total + 2500) me.t = 0; me.playing = !me.playing; $("#racePlay").textContent = me.playing ? "❚❚ Pause" : "▶ Play"; };
-  $("#raceAgain").onclick = () => { me.t = 0; me.playing = true; $("#racePlay").textContent = "❚❚ Pause"; };
+  $("#racePlay").onclick = () => { me.dirty = true; if (me.t > total + 2500) me.t = 0; me.playing = !me.playing; $("#racePlay").textContent = me.playing ? "❚❚ Pause" : "▶ Play"; };
+  $("#raceAgain").onclick = () => { me.dirty = true; me.t = 0; me.playing = true; $("#racePlay").textContent = "❚❚ Pause"; };
   if (canRecord) $("#raceSave").onclick = () => {
     if (me.rec && me.rec.state === "recording") return;
     const type = ["video/mp4", "video/webm;codecs=vp9", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m));
