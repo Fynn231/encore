@@ -2046,6 +2046,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect("/?connected=1")
             path = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
             full = os.path.normpath(os.path.join(STATIC, path))
+            if full.startswith(STATIC) and not os.path.isfile(full) and os.path.isfile(full + ".html"):
+                full += ".html"   # /about → about.html, the same addresses the website uses
             if not full.startswith(STATIC) or not os.path.isfile(full):
                 full = os.path.join(STATIC, "index.html")
             with open(full, "rb") as fh:
