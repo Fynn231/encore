@@ -390,7 +390,9 @@ const Local = (() => {
     cur.days = days.length; cur.longest_streak = longest(days);
     const all = []; let last = null;
     for (let i = plays.length - 1; i >= 0 && all.length < 4000; i--) if (plays[i].d !== last) { last = plays[i].d; if (!all.includes(last)) all.push(last); }
-    cur.current_streak = current([...new Set([...all, ...offlineChunks(0, now() + 1).map((c) => c.d)])].sort().reverse());
+    const allDays = [...new Set([...all, ...offlineChunks(0, now() + 1).map((c) => c.d)])].sort();
+    cur.current_streak = current(allDays.slice().reverse());
+    cur.best_streak = longest(allDays);   // all time, to compare with the current streak
     return { current: cur, previous: prev };
   };
   function prevRanks(kind, f, t) {

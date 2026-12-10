@@ -197,7 +197,7 @@ function renderStats({ current: c, previous: p }) {
     <div class="stat"><div class="label">Tracks</div><div class="value">${fmt(c.tracks)}</div>${d(c.tracks, p.tracks)}</div>
     <div class="stat"><div class="label">Artists</div><div class="value">${fmt(c.artists)}</div>${d(c.artists, p.artists)}</div>
     <div class="stat"><div class="label">Daily average</div><div class="value">${fmt(perDay)}<span class="unit">min</span></div><div class="delta">${fmt(Math.min(c.days, c.span_days))} of ${fmt(c.span_days)} days active</div></div>
-    <div class="stat"><div class="label">Current streak</div><div class="value">${fmt(c.current_streak)}<span class="unit">days</span></div><div class="delta">best here: ${fmt(c.longest_streak)} days</div></div>
+    <div class="stat"><div class="label">Current streak</div><div class="value">${fmt(c.current_streak)}<span class="unit">days</span></div><div class="delta">${c.current_streak && c.current_streak >= c.best_streak ? "your longest ever" : `longest ever: ${fmt(c.best_streak)} ${c.best_streak === 1 ? "day" : "days"}`}</div></div>
     <div class="stat"><div class="label">Skip rate</div><div class="value">${c.skip_base ? Math.round((c.skips / c.skip_base) * 100) + "<span class='unit'>%</span>" : "—"}</div><div class="delta">${c.skip_base ? "of " + fmt(c.skip_base) + " plays" : "needs extended history"}</div></div>`;
 }
 
