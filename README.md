@@ -25,6 +25,8 @@ Spotify's live feed doesn't reliably include **offline listening**. The *Going o
 
 ## What's in it
 
+**About page** (`about.html`, in the menu): the name, the mission (a daily wrap for music lovers) and the trademark features.
+
 **Dashboard**: a written read of the vibe for any range (what stood out, what's rising, comebacks, sessions), each month's mood and what's changing month to month; tap any square on the calendar to open that day (every play, hour by hour); now playing, any time range (including a *Wrapped* window, Jan 1 to Nov 15), top artists, tracks and albums, listening over time, a weekday × hour heatmap, a daily calendar, insights (discoveries, on repeat, forgotten favourites, ride-or-die artists, skip habits, devices), artist and track pages, ⌘K search, and *Fresh pressings* (today's Single, this week's EP, On this day).
 
 **Play** (▶ at the top), with its own sound (♪ to mute):
