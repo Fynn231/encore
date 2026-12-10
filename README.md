@@ -25,7 +25,7 @@ Spotify's live feed doesn't reliably include **offline listening**. The *Going o
 
 ## What's in it
 
-**Dashboard**: tap any square on the calendar to open that day (every play, hour by hour); now playing, any time range (including a *Wrapped* window, Jan 1 to Nov 15), top artists, tracks and albums, listening over time, a weekday × hour heatmap, a daily calendar, insights (discoveries, on repeat, forgotten favourites, ride-or-die artists, skip habits, devices), artist and track pages, ⌘K search, and *Fresh pressings* (today's Single, this week's EP, On this day).
+**Dashboard**: a written read of the vibe for any range (what stood out, what's rising, comebacks, sessions), each month's mood and what's changing month to month; tap any square on the calendar to open that day (every play, hour by hour); now playing, any time range (including a *Wrapped* window, Jan 1 to Nov 15), top artists, tracks and albums, listening over time, a weekday × hour heatmap, a daily calendar, insights (discoveries, on repeat, forgotten favourites, ride-or-die artists, skip habits, devices), artist and track pages, ⌘K search, and *Fresh pressings* (today's Single, this week's EP, On this day).
 
 **Play** (▶ at the top), with its own sound (♪ to mute):
 - **The Box Set**: a whole year as a story (number one every month, song, artist and album of the year, biggest obsession, longest day, best finds, eras), ending in a poster to share.

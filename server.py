@@ -13,6 +13,7 @@ Open http://127.0.0.1:8888
 import base64
 import csv
 import unicodedata
+import bisect
 import math
 import re
 import hashlib
@@ -888,8 +889,13 @@ def api_play_race(q):
         top = sorted(totals.items(), key=lambda x: (-x[1], x[0]))[:10]
         frames.append({"ts": min(f + (w + 1) * 604800, t - 1, int(time.time())), "top": [{"artist_name": a, "plays": n} for a, n in top]})
     names = sorted({x["artist_name"] for fr in frames for x in fr["top"]})
+    series, run = {n: [] for n in names}, {n: 0 for n in names}
+    for w in range(min(weeks), max(weeks) + 1) if weeks else []:
+        for n in names:
+            run[n] += weeks.get(w, {}).get(n, 0)
+            series[n].append(run[n])
     art = {r["artist_name"]: r["image"] for r in attach_artist_art([{"artist_name": n} for n in names])}
-    return {"year": year, "frames": frames, "images": art}
+    return {"year": year, "frames": frames, "series": series, "images": art}
 
 
 def make_playlist(o):
@@ -919,6 +925,206 @@ def make_playlist(o):
     except SpotifyError as e:
         raise ValueError("Spotify refused (%s). Try reconnecting Spotify." % e.status)
     return {"url": (pl.get("external_urls") or {}).get("spotify"), "added": len(uris), "missing": missing}
+
+
+# ── vibes: what a stretch of listening was like, as numbers the app turns into words (static/app.js: vibeOf) ──
+# Keep in step with periodFeatures() in static/local.js; tests/test_engines.mjs checks they agree.
+r3 = lambda x: math.floor(x * 1000 + 0.5) / 1000
+NIGHT_HOURS = {22, 23, 0, 1, 2, 3, 4}
+
+
+_hour_info = {}
+
+
+def local_hour(ts):
+    """(hour, date, weekday) for a timestamp, worked out once per clock hour (time zones shift on whole hours)."""
+    k = ts // 3600
+    v = _hour_info.get(k)
+    if v is None:
+        if len(_hour_info) > 200000:
+            _hour_info.clear()
+        d = datetime.fromtimestamp(k * 3600 + 1800)
+        v = _hour_info[k] = (d.hour, d.date(), d.weekday())
+    return v
+
+
+def _basic(rows):
+    """rows: (ts, ms, song, artist) tuples."""
+    hours, songs, artists, days, ms, streams, wknd = [0] * 24, {}, {}, set(), 0, 0, 0
+    for ts, m, song, artist in rows:
+        h, day, wd = local_hour(ts)
+        hours[h] += m
+        ms += m
+        days.add(day)
+        wknd += m if wd >= 5 else 0
+        if m >= STREAM_MS:
+            streams += 1
+            songs[song] = songs.get(song, 0) + 1
+            artists[artist] = artists.get(artist, 0) + 1
+    share = lambda hs: r3(sum(hours[h] for h in hs) / ms) if ms else 0
+    top = sorted(artists.values(), reverse=True)
+    return {"ms": ms, "streams": streams, "days": len(days), "songs": len(songs), "artists": len(artists), "hours": hours,
+            "night": share(NIGHT_HOURS), "morning": share(range(5, 12)), "afternoon": share(range(12, 18)), "evening": share(range(18, 22)),
+            "weekend": r3(wknd / ms) if ms else 0, "repeat": r3(streams / len(songs)) if songs else 0,
+            "top1": r3(top[0] / streams) if streams else 0, "top5": r3(sum(top[:5]) / streams) if streams else 0,
+            "per_day": math.floor(ms / len(days) + 0.5) if days else 0, "_artists": artists, "_songs": songs}
+
+
+def _lifetime():
+    c = db()
+    rows = c.execute(f"SELECT ts, ms_played, song, artist_name FROM plays").fetchall()
+    b = _basic([tuple(r) for r in rows])
+    first_song, first_artist, artist_ts = {}, {}, {}
+    for ts, ms, song, artist in rows:
+        if ms >= STREAM_MS:
+            artist_ts.setdefault(artist, []).append(ts)
+            if song not in first_song or ts < first_song[song]:
+                first_song[song] = ts
+            if artist not in first_artist or ts < first_artist[artist]:
+                first_artist[artist] = ts
+    for v in artist_ts.values():
+        v.sort()
+    return {"base": {k: b[k] for k in ("night", "repeat", "top5", "per_day")}, "first_song": first_song, "first_artist": first_artist, "artist_ts": artist_ts}
+
+
+def period_features(f, t, life=None):
+    life = life or cached_value(("lifetime",), _lifetime, False)
+    c = db()
+    rows = [tuple(r) for r in c.execute("SELECT ts, ms_played, song, artist_name, track_name, track_id, skipped FROM plays WHERE ts>=? AND ts<? ORDER BY ts, id", (f, t))]
+    if not rows:
+        return {"empty": True, "from": f, "to": t}
+    span = t - f
+    cur = _basic([r[:4] for r in rows])
+    prev = _basic([tuple(r) for r in c.execute("SELECT ts, ms_played, song, artist_name FROM plays WHERE ts>=? AND ts<?", (f - span, f))])
+    kf = max(f, known_from())
+    streams = [r for r in rows if r[1] >= STREAM_MS]
+    name = {}
+    for r in streams:
+        name.setdefault(r[2], (r[4], r[3], r[5]))
+        if r[5] and not name[r[2]][2]:
+            name[r[2]] = (name[r[2]][0], name[r[2]][1], r[5])
+    rank = lambda d: sorted(d.items(), key=lambda x: (-x[1], x[0]))
+    new_songs = {s for s in cur["_songs"] if kf <= life["first_song"].get(s, 0) < t}
+    new_artists = [a for a, n in rank(cur["_artists"]) if kf <= life["first_artist"].get(a, 0) < t]
+    # comebacks: back to an artist after 60+ days away (with 10+ plays before)
+    before = {}
+    for a in cur["_artists"]:
+        lst = life["artist_ts"].get(a, [])
+        i = bisect.bisect_left(lst, f)   # this artist's streams before the period
+        if i:
+            before[a] = (lst[i - 1], i)
+    first_in = {}
+    for r in streams:
+        first_in.setdefault(r[3], r[0])
+    comebacks = sorted(({"artist_name": a, "plays": n, "gap_days": (first_in[a] - before[a][0]) // 86400}
+                        for a, n in cur["_artists"].items() if a in before and before[a][1] >= 10 and first_in[a] - before[a][0] >= 60 * 86400),
+                       key=lambda x: (-x["plays"], x["artist_name"]))[:3]
+    pa = prev["_artists"]
+    rising = sorted(({"artist_name": a, "plays": n, "prev": pa.get(a, 0)} for a, n in cur["_artists"].items() if n >= 8 and n >= 2 * pa.get(a, 0)),
+                    key=lambda x: (-(x["plays"] - x["prev"]), x["artist_name"]))[:3]
+    fading = sorted(({"artist_name": a, "plays": cur["_artists"].get(a, 0), "prev": n} for a, n in pa.items() if n >= 10 and cur["_artists"].get(a, 0) * 3 <= n),
+                    key=lambda x: (-(x["prev"] - x["plays"]), x["artist_name"]))[:3]
+    weeks = {}
+    for r in streams:
+        k = (r[2], r[0] // 604800)
+        weeks[k] = weeks.get(k, 0) + 1
+    ob = min(weeks.items(), key=lambda x: (-x[1], x[0])) if weeks else None
+    sess, start, end = [], None, None
+    for r in rows:
+        s0 = r[0] - r[1] / 1000
+        if end is None or s0 - end > 1200:
+            if end is not None:
+                sess.append(end - start)
+            start = s0
+        end = r[0]
+    sess.append(end - start)
+    days = {}
+    for r in rows:
+        k = local_hour(r[0])[1].isoformat()
+        days[k] = days.get(k, 0) + r[1]
+    peak_day = min(days.items(), key=lambda x: (-x[1], x[0]))
+    skips = [r[6] for r in rows if r[6] is not None]
+    out = {k: v for k, v in cur.items() if not k.startswith("_")}
+    out.update({
+        "from": f, "to": t, "span_days": max(1, math.floor(span / 86400 + 0.5)),
+        "top_artists": [{"artist_name": a, "plays": n} for a, n in rank(cur["_artists"])[:5]],
+        "top_songs": [{"track_id": name[s][2], "track_name": name[s][0], "artist_name": name[s][1], "plays": n} for s, n in rank(cur["_songs"])[:5]],
+        "new_songs": len(new_songs), "new_song_share": r3(sum(cur["_songs"][s] for s in new_songs) / cur["streams"]) if cur["streams"] else 0,
+        "new_artists": len(new_artists), "new_artist_names": new_artists[:3], "comebacks": comebacks, "rising": rising, "fading": fading,
+        "obsession": {"track_name": name[ob[0][0]][0], "artist_name": name[ob[0][0]][1], "plays": ob[1]} if ob else None,
+        "sessions": len(sess), "longest_session": math.floor(max(sess) + 0.5), "avg_session": math.floor(sum(sess) / len(sess) + 0.5),
+        "peak_hour": cur["hours"].index(max(cur["hours"])), "peak_day": {"date": peak_day[0], "ms": peak_day[1]},
+        "skip_rate": r3(sum(skips) / len(skips)) if skips else None,
+        "prev": {k: prev[k] for k in ("ms", "streams", "artists", "night", "repeat", "per_day")},
+        "base": life["base"], "known_from": known_from(),
+    })
+    return out
+
+
+def api_play_period(q):
+    f, t = resolve_range(q)
+    return period_features(f, t)
+
+
+_month_memo = {}
+
+
+def month_features(f, t, life):
+    """A month's features only change when plays before its end change, so finished months are kept between requests."""
+    stamp = tuple(db().execute("SELECT COUNT(*), SUM(ms_played), SUM(ts % 1000003), COUNT(track_id) FROM plays WHERE ts < ?", (t,)).fetchone()) + (known_from(),)
+    hit = _month_memo.get((f, t))
+    if not hit or hit[0] != stamp:
+        hit = _month_memo[(f, t)] = (stamp, period_features(f, t, life))
+    return dict(hit[1], base=life["base"], known_from=known_from())
+
+
+def api_play_months(q):
+    """Features for each calendar month with listening, newest last (up to n)."""
+    n = min(int(q.get("n", 12)), 36)
+    r = db().execute("SELECT MIN(ts), MAX(ts) FROM plays").fetchone()
+    if not r[0]:
+        return {"months": []}
+    life, out = cached_value(("lifetime",), _lifetime, False), []
+    d = datetime.fromtimestamp(r[1]).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    first = datetime.fromtimestamp(r[0]).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    while d >= first and len(out) < n:
+        nxt = (d.replace(day=28) + timedelta(days=4)).replace(day=1)
+        m = month_features(int(d.timestamp()), int(nxt.timestamp()), life)
+        if not m.get("empty"):
+            m["label"] = d.strftime("%Y-%m")
+            out.append(m)
+        d = (d - timedelta(days=1)).replace(day=1)
+    return {"months": out[::-1]}
+
+
+# ── result cache: heavy pages are only recalculated when the data changes (or once a minute, for "the last 4 weeks") ──
+_cache = {}
+
+
+def data_version(minute=True):
+    c = db()
+    p = tuple(c.execute("SELECT COUNT(*), MAX(id), SUM(ts % 1000003), SUM(ms_played), COUNT(track_id), COUNT(album_name), COUNT(skipped) FROM plays").fetchone())
+    art = tuple(c.execute("SELECT (SELECT COUNT(image) FROM tracks), (SELECT COUNT(image) FROM artists)").fetchone())   # only art actually found, not failed lookups
+    off = c.execute("SELECT value FROM meta WHERE key='offline_sessions'").fetchone()
+    return p + art + (off[0] if off else None, int(time.time() // 60) if minute else 0)
+
+
+def cached_value(key, make, minute=True):
+    k = key + (data_version(minute),)
+    v = _cache.get(k)
+    if v is None:
+        v = make()
+        if len(_cache) > 300:
+            _cache.clear()
+        _cache[k] = v   # return our own reference: another thread may clear the cache at any moment
+    return v
+
+
+TIMELESS = {'api_play_months', 'api_day'}   # answers that don't depend on today's date: kept until the data changes
+
+
+def cached(fn):
+    return lambda q: cached_value((fn.__name__, tuple(sorted(q.items()))), lambda: fn(q), fn.__name__ not in TIMELESS)
 
 
 def api_overview(q):
@@ -1761,17 +1967,22 @@ def demo_now():
 
 # ───────────────────────────── http ─────────────────────────────
 
+CACHE_ROUTES = ('/api/overview', '/api/top', '/api/timeline', '/api/clock', '/api/calendar', '/api/insights', '/api/years',
+                '/api/artist', '/api/track', '/api/day', '/api/play/eras', '/api/play/profile', '/api/play/wrap', '/api/play/releases',
+                '/api/play/onthisday', '/api/play/race', '/api/play/period', '/api/play/months')
 ROUTES = {
     "/api/status": api_status, "/api/overview": api_overview, "/api/top": api_top, "/api/timeline": api_timeline,
     "/api/clock": api_clock, "/api/calendar": api_calendar, "/api/recent": api_recent, "/api/years": api_years,
     "/api/insights": api_insights, "/api/artist": api_artist, "/api/track": api_track, "/api/search": api_search,
     "/api/offline": lambda q: {"sessions": offline_sessions()},
     "/api/devsync": lambda q: {"background": bool(NODE), "on": bool((read_json(CONFIG_PATH, {}) or {}).get("sync_code")), "last": meta_get("devsync")},
-    "/api/day": api_day, "/api/play/race": api_play_race,
+    "/api/day": api_day, "/api/play/race": api_play_race, "/api/play/period": api_play_period, "/api/play/months": api_play_months,
     "/api/now": api_now, "/api/play/eras": api_play_eras, "/api/play/firsts": api_play_firsts,
     "/api/play/profile": api_play_profile, "/api/play/wrap": api_play_wrap, "/api/play/releases": api_play_releases,
     "/api/play/onthisday": api_play_onthisday,
 }
+for _r in CACHE_ROUTES:
+    ROUTES[_r] = cached(ROUTES[_r])
 MIME = {".webmanifest": "application/manifest+json", ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png"}
 
 
@@ -1935,6 +2146,13 @@ def main():
     threading.Thread(target=worker, daemon=True).start()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print("encore %s→ http://%s:%d" % ("(demo) " if DEMO else "", HOST, PORT))
+
+    def warm():   # work out the slow month-by-month numbers now, so the dashboard never waits for them
+        try:
+            ROUTES["/api/play/months"]({"n": "12"})
+        except Exception as e:
+            print("warm-up skipped:", e)
+    threading.Thread(target=warm, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
