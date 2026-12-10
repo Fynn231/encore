@@ -776,7 +776,7 @@ function showLocalSetup(st = S.status || {}) {
   el.innerHTML = `<div class="setup-box">
     <div class="brand"><span class="disc"></span>encore</div>
     <h1>Your whole Spotify history, finally worth looking at.</h1>
-    <p class="lede">Stats, a story about your year, and games made from everything you've ever played. It all runs in your browser, so <b>your listening history stays private to you</b>. <a href="about.html">What is encore?</a></p>
+    <p class="lede">Stats, a story about your year, and games made from everything you've ever played. It all runs in your browser, so <b>your listening history stays private to you</b>. <a href="about">What is encore?</a></p>
     ${(window.ENCORE_CONFIG || {}).syncUrl ? `<div class="step"><div class="n">⇄</div><div>
       <h3>Already use encore on another device?</h3>
       <p>Turn on device sync there, then paste its code here to bring everything over.</p>
@@ -931,7 +931,7 @@ document.addEventListener("click", (e) => {
     $("#menu").hidden = true;
     const a = act.dataset.act;
     if (a === "install") installHelp();
-    if (a === "about") { location.href = "about.html"; return; }
+    if (a === "about") { location.href = "about"; return; }
     if (a === "backup") backupData();
     if (a === "devsync" && window.openDeviceSync) openDeviceSync();
     if (a === "lb") {
