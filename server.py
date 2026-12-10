@@ -1146,6 +1146,7 @@ def api_overview(q):
     all_days = [r[0] for r in db().execute("SELECT DISTINCT date(ts,'unixepoch','localtime') d FROM plays ORDER BY d DESC LIMIT 4000")]
     all_days = sorted(set(all_days) | {day_of(ts) for ts, _ in offline_chunks(0, time.time() + 1)}, reverse=True)
     cur["current_streak"] = current_streak(all_days)
+    cur["best_streak"] = longest_streak(all_days[::-1])   # all time, to compare with the current streak
     return {"current": cur, "previous": prev}
 
 

@@ -53,6 +53,7 @@ Q = [
     ("/api/play/race", {"year": str(year)}),
     ("/api/play/race", {"year": str(year - 1)}),
     ("/api/day", {"date": day}),
+    ("/api/overview", {"range": "custom", "from": str(mid - 30 * 86400), "to": str(mid)}),
 ]
 out = [{"path": p, "q": q, "r": s.ROUTES[p](dict(q))} for p, q in Q]
 json.dump(out, open(os.path.join(work, "expected.json"), "w"))
