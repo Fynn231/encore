@@ -341,6 +341,7 @@ const Local = (() => {
     for (const p of rows) days.set(p.d, (days.get(p.d) || 0) + p.ms);
     const peak = [...days].sort((a, b) => b[1] - a[1] || cmp(a[0], b[0]))[0];
     const sk = rows.filter((p) => p.sk != null);
+    const rw = rewindSongs(rewindRuns(rows));
     const out = {};
     for (const k of Object.keys(cur)) if (k[0] !== "_") out[k] = cur[k];
     return Object.assign(out, {
@@ -353,12 +354,40 @@ const Local = (() => {
       sessions: sess.length, longest_session: Math.floor(Math.max(...sess) + 0.5), avg_session: Math.floor(sess.reduce((a, b) => a + b, 0) / sess.length + 0.5),
       peak_hour: cur.hours.indexOf(Math.max(...cur.hours)), peak_day: { date: peak[0], ms: peak[1] },
       skip_rate: sk.length ? r3(sk.reduce((n, p) => n + p.sk, 0) / sk.length) : null,
+      rewind: { restarts: rw.reduce((n, s) => n + s.restarts, 0), songs: rw.length, top: rw.length ? { track_name: rw[0].track_name, artist_name: rw[0].artist_name, restarts: rw[0].restarts, longest_run: rw[0].longest_run } : null },
       prev: { ms: prev.ms, streams: prev.streams, artists: prev.artists, night: prev.night, repeat: prev.repeat, per_day: prev.per_day },
       base: life.base, known_from: knownFrom(),
     });
   }
+  /* rewind: keep in step with rewind_runs() in server.py */
+  const REWIND_CUT_MS = 60000;
+  function rewindRuns(rows) {
+    const runs = [];
+    for (let i = 0, n = rows.length; i < n;) {
+      let j = i;
+      while (j + 1 < n && rows[j + 1].k === rows[i].k) j++;
+      const group = rows.slice(i, j + 1), restarts = group.slice(0, -1).filter((p) => p.ms < REWIND_CUT_MS).length;
+      if (group.length >= 4 && restarts >= 3) runs.push({ song: rows[i].k, track_name: rows[i].t, artist_name: rows[i].a, track_id: (group.find((p) => p.tid) || {}).tid || null, restarts, plays: group.length, ts: group[group.length - 1].ts });
+      i = j + 1;
+    }
+    return runs;
+  }
+  function rewindSongs(runs) {
+    const by = new Map();
+    for (const r of runs) {
+      const s = by.get(r.song) || by.set(r.song, { song: r.song, track_name: r.track_name, artist_name: r.artist_name, track_id: r.track_id, restarts: 0, runs: 0, longest_run: 0, last_ts: 0 }).get(r.song);
+      s.restarts += r.restarts; s.runs++; s.longest_run = Math.max(s.longest_run, r.restarts); s.last_ts = Math.max(s.last_ts, r.ts); s.track_id = s.track_id || r.track_id;
+    }
+    return [...by.values()].sort((a, b) => b.restarts - a.restarts || (a.song < b.song ? -1 : a.song > b.song ? 1 : 0));
+  }
   /* ── endpoints ── */
   const R = {};
+  R["play/rewind"] = (q) => {
+    const [f, t] = resolveRange(q), songs = rewindSongs(rewindRuns(slice(f, t)));
+    return { songs: trackArt(songs.slice(0, 10).map(({ song, ...s }) => s)), total_songs: songs.length, restarts: songs.reduce((n, s) => n + s.restarts, 0) };
+  };
+  R["play/moments"] = () => ({ supported: false, moments: [] });   // exact replayed moments are only recorded by the Mac app
+
   R["play/period"] = (q) => { const [f, t] = resolveRange(q); return periodFeatures(f, t); };
   R["play/months"] = (q) => {
     const n = Math.min(+q.n || 12, 36), out = [];
@@ -1183,7 +1212,7 @@ const Local = (() => {
 
   /* ── router ── */
   const memo = new Map(), CACHED = new Set(["overview", "top", "timeline", "clock", "calendar", "insights", "years", "artist", "track", "day", "play/eras",
-    "play/profile", "play/wrap", "play/releases", "play/onthisday", "play/race", "play/period", "play/months"]);
+    "play/profile", "play/wrap", "play/releases", "play/onthisday", "play/race", "play/period", "play/months", "play/rewind", "play/moments"]);
   async function handle(path, opts = {}) {
     await load();
     const u = new URL(path, location.href), route = u.pathname.replace(/^.*\/api\//, ""), q = Object.fromEntries(u.searchParams);
