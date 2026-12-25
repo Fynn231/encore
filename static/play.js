@@ -1,4 +1,10 @@
 "use strict";
+/* colours for cards and posters follow the chosen theme (read at draw time, refreshed when the theme changes) */
+const themeVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let CREAM = "#eef2e6", INK = "#0b100a", BG0 = "#07090d", CRGB = "238, 242, 230";
+const refreshPal = () => { CREAM = themeVar("--cream") || CREAM; INK = themeVar("--ink") || INK; BG0 = themeVar("--play-bg") || BG0; CRGB = themeVar("--cream-rgb") || CRGB; };
+const mixHex = (a, b, t) => { const h = (x) => [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16)); const A = h(a), B = h(b); return "#" + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, "0")).join(""); };
+refreshPal(); document.addEventListener("encore:theme", refreshPal);
 /* encore · Play mode — Liner Notes, Discography, Head to Head, Time Machine, Listener Card.
    Relies on helpers from app.js ($, api, esc, fmt, art, S, …). */
 
@@ -16,7 +22,7 @@ function rng(seed) {
 function pal(seed) {
   const h = hashHue(seed);
   return { h, a: `hsl(${h},72%,60%)`, b: `hsl(${(h + 35) % 360},60%,30%)`, c: `hsl(${(h + 180) % 360},55%,72%)`,
-           d: `hsl(${(h + 15) % 360},35%,11%)`, cream: "#f2e8d5", ink: "#17130f" };
+           d: `hsl(${(h + 15) % 360},35%,11%)`, cream: CREAM, ink: INK };
 }
 function wrap(str, max) {
   const words = String(str).split(/\s+/), lines = [];
@@ -312,23 +318,23 @@ function runStory(scenes) {
 }
 function countUp(el, to, ms = 1600) {
   const t0 = performance.now();
-  const f = (t) => { const k = Math.min(1, (t - t0) / ms), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(to * e); if (k < 1) requestAnimationFrame(f); };
+  const f = (t) => { if (!el || !el.isConnected) return; const k = Math.min(1, (t - t0) / ms), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(to * e); if (k < 1) requestAnimationFrame(f); };
   requestAnimationFrame(f);
 }
 
 function clockSVG(hours, accentSeed) {
   const mx = Math.max(1, ...hours), p = pal(accentSeed);
   const peak = hours.indexOf(Math.max(...hours));
-  let s = `<svg viewBox="0 0 400 400" class="clock-vinyl"><circle cx="200" cy="200" r="118" fill="#141210"/>`;
-  for (let k = 0; k < 9; k++) s += `<circle cx="200" cy="200" r="${54 + k * 7}" fill="none" stroke="#221e1b" stroke-width="1"/>`;
-  s += `<circle cx="200" cy="200" r="40" fill="${p.a}"/><circle cx="200" cy="200" r="4" fill="#0c0a09"/>`;
+  let s = `<svg viewBox="0 0 400 400" class="clock-vinyl"><circle cx="200" cy="200" r="118" fill="${mixHex(BG0, CREAM, .07)}"/>`;
+  for (let k = 0; k < 9; k++) s += `<circle cx="200" cy="200" r="${54 + k * 7}" fill="none" stroke="${mixHex(BG0, CREAM, .14)}" stroke-width="1"/>`;
+  s += `<circle cx="200" cy="200" r="40" fill="${p.a}"/><circle cx="200" cy="200" r="4" fill="${BG0}"/>`;
   hours.forEach((v, h) => {
     const a = (h / 24) * Math.PI * 2 - Math.PI / 2, r0 = 128, r1 = r0 + 6 + (v / mx) * 62;
-    s += `<line x1="${200 + Math.cos(a) * r0}" y1="${200 + Math.sin(a) * r0}" x2="${200 + Math.cos(a) * r1}" y2="${200 + Math.sin(a) * r1}" stroke="${h === peak ? "var(--accent)" : "#f2e8d5"}" stroke-opacity="${h === peak ? 1 : 0.35 + (v / mx) * 0.55}" stroke-width="7" stroke-linecap="round"><title>${hourLabel(h)}: ${fmtMin(v)} min</title></line>`;
+    s += `<line x1="${200 + Math.cos(a) * r0}" y1="${200 + Math.sin(a) * r0}" x2="${200 + Math.cos(a) * r1}" y2="${200 + Math.sin(a) * r1}" stroke="${h === peak ? "var(--accent)" : CREAM}" stroke-opacity="${h === peak ? 1 : 0.35 + (v / mx) * 0.55}" stroke-width="7" stroke-linecap="round"><title>${hourLabel(h)}: ${fmtMin(v)} min</title></line>`;
   });
   [[0, "12a"], [6, "6a"], [12, "12p"], [18, "6p"]].forEach(([h, l]) => {
     const a = (h / 24) * Math.PI * 2 - Math.PI / 2;
-    s += `<text x="${200 + Math.cos(a) * 108}" y="${204 + Math.sin(a) * 108}" text-anchor="middle" font-size="11" fill="#f2e8d5" opacity=".45" font-family="${SANS}">${l}</text>`;
+    s += `<text x="${200 + Math.cos(a) * 108}" y="${204 + Math.sin(a) * 108}" text-anchor="middle" font-size="11" fill="${CREAM}" opacity=".45" font-family="${SANS}">${l}</text>`;
   });
   return s + "</svg>";
 }
@@ -338,7 +344,7 @@ function backSVG({ label, title, tracks, artists, hours, user }) {
   const row = (t, i, y) => `<text x="${i < 6 ? 44 : 316}" y="${y}" font-family="${SANS}" font-size="13.5" fill="${p.ink}"><tspan font-weight="700" fill-opacity=".45">${String(i + 1).padStart(2, "0")}</tspan>  ${esc(trunc(t.track_name, 23))}</text>
     <text x="${i < 6 ? 284 : 556}" y="${y}" text-anchor="end" font-family="Menlo, monospace" font-size="12" fill="${p.ink}" fill-opacity=".6">×${t.plays}</text>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
-    <rect width="600" height="600" fill="#efe4cf"/>
+    <rect width="600" height="600" fill="${CREAM}"/>
     <rect x="16" y="16" width="568" height="568" fill="none" stroke="${p.ink}" stroke-opacity=".15"/>
     <text x="44" y="70" font-family="${SERIF}" font-size="30" font-style="italic" fill="${p.ink}">${esc(trunc(title, 34))}</text>
     <text x="44" y="96" font-family="${SANS}" font-size="12" letter-spacing="3" font-weight="700" fill="${p.ink}" fill-opacity=".55">${esc(label.toUpperCase())} · A RECORD BY ${esc(trunc(user, 24).toUpperCase())}</text>
@@ -433,7 +439,7 @@ async function renderDisco() {
   const yrs = (e) => { const a = MONTH(e.from), b = MONTH(e.to - 1); return a === b ? a : `${a} – ${b}`; };
   STAGE().innerHTML = `<div class="disco">
     <div class="p-kicker">Discography</div><h1>${eras.length} eras of you</h1>
-    <p class="say" style="color:rgba(242,232,213,.6);margin:0">Each record is a stretch of time defined by the artist you leaned on hardest compared with your usual mix.</p>
+    <p class="say" style="color:rgba(${CRGB},.6);margin:0">Each record is a stretch of time defined by the artist you leaned on hardest compared with your usual mix.</p>
     <div class="shelf" id="shelf">${eras.map((e, i) => `
       <button class="sleeve" data-era="${i}"><div class="sl">${vinylHTML(e.anthem && e.anthem.image, e.artist)}${coverSVG("era" + e.artist + e.from, { title: e.title, imgs: [big(e.anthem)], subtitle: new Date(e.from * 1000).getFullYear() + " · " + e.season })}</div>
       <div class="yr">${yrs(e)}</div><h3>${esc(e.title)}</h3></button>`).join("")}</div>
@@ -566,14 +572,14 @@ function tmDraw() {
   for (let y = new Date(T.min * 1000).getFullYear() + 1; y <= new Date(T.max * 1000).getFullYear(); y++) yrs.push(y);
   const r = T.rounds[T.i], gx = x(T.guess), tx = x(r.first_ts);
   sc.innerHTML = `<svg viewBox="0 0 ${W} ${Hh}">
-    <path d="${line}L${px(pts.length - 1)},${base}L${pad},${base}Z" fill="rgba(242,232,213,.08)"/>
-    <path d="${line}" fill="none" stroke="rgba(242,232,213,.35)" stroke-width="1.5"/>
-    <line x1="${pad}" x2="${W - pad}" y1="${base}" y2="${base}" stroke="rgba(242,232,213,.2)"/>
-    ${yrs.map((y) => { const xx = x(new Date(y, 0, 1) / 1000); return `<line x1="${xx}" x2="${xx}" y1="${base}" y2="${base + 6}" stroke="rgba(242,232,213,.3)"/><text x="${xx}" y="${base + 20}" text-anchor="middle" font-size="11" fill="rgba(242,232,213,.45)">${y}</text>`; }).join("")}
+    <path d="${line}L${px(pts.length - 1)},${base}L${pad},${base}Z" fill="rgba(${CRGB},.08)"/>
+    <path d="${line}" fill="none" stroke="rgba(${CRGB},.35)" stroke-width="1.5"/>
+    <line x1="${pad}" x2="${W - pad}" y1="${base}" y2="${base}" stroke="rgba(${CRGB},.2)"/>
+    ${yrs.map((y) => { const xx = x(new Date(y, 0, 1) / 1000); return `<line x1="${xx}" x2="${xx}" y1="${base}" y2="${base + 6}" stroke="rgba(${CRGB},.3)"/><text x="${xx}" y="${base + 20}" text-anchor="middle" font-size="11" fill="rgba(${CRGB},.45)">${y}</text>`; }).join("")}
     ${T.locked ? `<rect x="${Math.min(gx, tx)}" y="${top}" width="${Math.abs(gx - tx)}" height="${base - top}" fill="var(--accent)" fill-opacity=".14"/>
       <line x1="${tx}" x2="${tx}" y1="${top - 4}" y2="${base}" stroke="var(--good)" stroke-width="2.5"/>` : ""}
     <line x1="${gx}" x2="${gx}" y1="${top - 4}" y2="${base}" stroke="var(--cream)" stroke-width="2.5"/>
-    <circle cx="${gx}" cy="${base}" r="9" fill="var(--cream)" stroke="#0c0a09" stroke-width="3"/>
+    <circle cx="${gx}" cy="${base}" r="9" fill="var(--cream)" stroke="${BG0}" stroke-width="3"/>
   </svg>
   <div class="when-label" style="left:${gx}px">${MONTH(T.guess)}</div>
   ${T.locked ? `<div class="when-label truth" style="left:${tx}px">${dateFmt(r.first_ts, { month: "short", day: "numeric", year: "numeric" })}</div>` : ""}`;
@@ -635,7 +641,7 @@ function cardSVG(p, label) {
   const obs = p.obsession ? `“${trunc(p.obsession.track_name, 24)}” ×${p.obsession.n} in one week` : "—";
   return `<svg xmlns="http://www.w3.org/2000/svg" width="750" height="1050" viewBox="0 0 750 1050">
     <defs>
-      <linearGradient id="cbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c.b}"/><stop offset=".6" stop-color="${c.d}"/><stop offset="1" stop-color="#0c0a09"/></linearGradient>
+      <linearGradient id="cbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c.b}"/><stop offset=".6" stop-color="${c.d}"/><stop offset="1" stop-color="${BG0}"/></linearGradient>
       <linearGradient id="holo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff8ad8"/><stop offset=".25" stop-color="#ffd76e"/><stop offset=".5" stop-color="#7cf0ff"/><stop offset=".75" stop-color="#b28bff"/><stop offset="1" stop-color="#ff8ad8"/></linearGradient>
       <radialGradient id="glow" cx=".5" cy=".46" r=".45"><stop offset="0" stop-color="${c.a}" stop-opacity=".35"/><stop offset="1" stop-color="${c.a}" stop-opacity="0"/></radialGradient>
     </defs>
@@ -673,7 +679,7 @@ async function renderCard() {
   const rows = AXES.filter(([k]) => p.axes[k] != null).sort((a, b) => p.axes[b[0]] - p.axes[a[0]]);
   STAGE().innerHTML = `<div class="lc-wrap"><div class="lc" id="lc">${svg}<div class="holo"></div><div class="glare"></div></div>
     <div class="lc-info"><div class="p-kicker">Your listener card · ${esc(label)}</div><h1>${esc(p.name)}</h1>
-      <div class="say" style="color:rgba(242,232,213,.7);font-size:17px">${esc(p.blurb)} Rarity is based on hours listened: <b>${p.rarity}</b> at ${fmt(p.hours)} h.</div>
+      <div class="say" style="color:rgba(${CRGB},.7);font-size:17px">${esc(p.blurb)} Rarity is based on hours listened: <b>${p.rarity}</b> at ${fmt(p.hours)} h.</div>
       <div class="axes-list">${rows.map(([k, lab], i) => `<div class="axis-row ${i === 0 ? "lead" : ""}"><span>${lab}</span><span class="b"><i style="width:${p.axes[k] * 100}%"></i></span><span>${Math.round(p.axes[k] * 100)}</span></div>`).join("")}
       ${p.axes.patient == null ? `<div class="say" style="font-size:12.5px;opacity:.55">Patience unlocks with Spotify's Extended streaming history (it has skip data).</div>` : ""}</div>
       ${rangeChips()}
@@ -699,7 +705,7 @@ const pctVs = (a, b) => (b ? Math.round(((a - b) / b) * 100) : null);
 /* 7-inch single sleeve: paper sleeve with a die-cut hole showing the record label */
 function singleSVG(seed, { date = "", a = "", b = "", artist = "", img = null, size = 600, cls = "cover" } = {}) {
   const p = pal(seed), r = rng(seed);
-  const paper = ["#efe4cf", "#e9dcc3", "#f1e9da"][Math.floor(r() * 3)];
+  const paper = [CREAM, mixHex(CREAM, BG0, .06), mixHex(CREAM, BG0, .03)][Math.floor(r() * 3)];
   const stripes = Array.from({ length: 7 }, (_, i) => `<rect x="0" y="${40 + i * 14}" width="600" height="6" fill="${p.a}" opacity="${0.9 - i * 0.11}"/>`).join("");
   const aLines = wrap(a, 18).slice(0, 2), bLines = wrap(b, 22).slice(0, 1);
   return `<svg class="${cls}" xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 600 600">
@@ -707,9 +713,9 @@ function singleSVG(seed, { date = "", a = "", b = "", artist = "", img = null, s
     <rect width="600" height="600" fill="${paper}"/>${stripes}
     <text x="40" y="178" font-family="${SANS}" font-size="14" font-weight="800" letter-spacing="4" fill="${p.ink}" opacity=".7">${esc(String(date).toUpperCase())}</text>
     <text x="560" y="178" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="20" fill="${p.ink}">encore</text>
-    <circle cx="300" cy="330" r="150" fill="#141210"/>
+    <circle cx="300" cy="330" r="150" fill="${mixHex(BG0, CREAM, .07)}"/>
     <g clip-path="url(#hole${hashHue(seed)})">
-      ${Array.from({ length: 12 }, (_, i) => `<circle cx="300" cy="330" r="${150 - i * 4}" fill="none" stroke="#2a2622" stroke-width="1"/>`).join("")}
+      ${Array.from({ length: 12 }, (_, i) => `<circle cx="300" cy="330" r="${150 - i * 4}" fill="none" stroke="${mixHex(BG0, CREAM, .16)}" stroke-width="1"/>`).join("")}
       <circle cx="300" cy="330" r="100" fill="${p.a}"/>
       <circle cx="300" cy="330" r="100" fill="none" stroke="${p.ink}" stroke-opacity=".25" stroke-width="2"/>
       ${img ? `<clipPath id="lab${hashHue(seed)}"><circle cx="300" cy="330" r="118"/></clipPath><g clip-path="url(#lab${hashHue(seed)})"><image href="${esc(img)}" x="182" y="212" width="236" height="236" preserveAspectRatio="xMidYMid slice"/></g><circle cx="300" cy="330" r="17" fill="${paper}"/>` : `<text text-anchor="middle" font-family="${SERIF}" font-size="20" fill="${p.ink}">${aLines.map((l, i) => `<tspan x="300" y="${(aLines.length > 1 ? 272 : 292) + i * 22}">${esc(l)}</tspan>`).join("")}</text>
@@ -741,7 +747,7 @@ async function renderRel() {
   };
   STAGE().innerHTML = `<div class="disco rel">
     <div class="p-kicker">New releases</div><h1>Fresh off the press.</h1>
-    <p class="say" style="color:rgba(242,232,213,.6);margin:0 0 26px">Every day you listen gets pressed as a Single, every week as an EP, every month as an LP.</p>
+    <p class="say" style="color:rgba(${CRGB},.6);margin:0 0 26px">Every day you listen gets pressed as a Single, every week as an EP, every month as an LP.</p>
     <div class="featured">
       ${day0 ? `<button class="feat" data-rel="day" data-date="${day0.date}"><div class="feat-art">${singleSVG("day" + day0.date, { date: day0.label, a: (day0.top || {}).track_name || "", artist: (day0.top || {}).artist_name || "", img: big(day0.top) })}</div>
         <div><div class="p-kicker">${isToday ? "Today's single" : "Latest single"}</div><h2>${esc((day0.top || {}).track_name || day0.label)}</h2><p>${esc(day0.label)} · ${fmtMin(day0.ms)} min</p></div></button>` : ""}
@@ -928,20 +934,20 @@ function compare(me, them, myAll) {
 }
 function splitSVG(me, them, c) {
   const pa = pal("duet" + me.n), h2 = (pa.h + 150) % 360, pb = { a: `hsl(${h2},72%,60%)`, b: `hsl(${(h2 + 35) % 360},60%,30%)` };
-  const list = (arr, x, anchor) => arr.slice(0, 3).map((n, i) => `<text x="${x}" y="${470 + i * 26}" text-anchor="${anchor}" font-family="${SERIF}" font-size="19" fill="#f2e8d5">${esc(trunc(n, 22))}</text>`).join("");
+  const list = (arr, x, anchor) => arr.slice(0, 3).map((n, i) => `<text x="${x}" y="${470 + i * 26}" text-anchor="${anchor}" font-family="${SERIF}" font-size="19" fill="${CREAM}">${esc(trunc(n, 22))}</text>`).join("");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
-    <rect width="600" height="600" fill="#0f0d0c"/>
+    <rect width="600" height="600" fill="${BG0}"/>
     <path d="M300,40 A260,260 0 0 0 300,560 Z" fill="${pa.b}"/><path d="M300,40 A260,260 0 0 1 300,560 Z" fill="${pb.b}"/>
     ${Array.from({ length: 16 }, (_, i) => `<circle cx="300" cy="300" r="${250 - i * 9}" fill="none" stroke="#000" stroke-opacity=".18"/>`).join("")}
     <path d="M300,190 A110,110 0 0 0 300,410 Z" fill="${pa.a}"/><path d="M300,190 A110,110 0 0 1 300,410 Z" fill="${pb.a}"/>
-    <circle cx="300" cy="303" r="7" fill="#0f0d0c"/>
-    <text x="300" y="278" text-anchor="middle" font-family="${SERIF}" font-size="58" fill="#17130f">${c.score}%</text>
-    <text x="300" y="338" text-anchor="middle" font-family="${SANS}" font-size="11" font-weight="800" letter-spacing="3" fill="#17130f" opacity=".7">IN SYNC</text>
-    <text x="40" y="70" font-family="${SANS}" font-size="13" font-weight="800" letter-spacing="3" fill="#f2e8d5" opacity=".75">SIDE A · ${esc(trunc(me.n, 16).toUpperCase())}</text>
-    <text x="560" y="70" text-anchor="end" font-family="${SANS}" font-size="13" font-weight="800" letter-spacing="3" fill="#f2e8d5" opacity=".75">SIDE B · ${esc(trunc(them.n, 16).toUpperCase())}</text>
-    ${c.both.length ? `<text x="300" y="440" text-anchor="middle" font-family="${SANS}" font-size="11" font-weight="800" letter-spacing="3" fill="#f2e8d5" opacity=".6">YOU BOTH PLAY</text>${list(c.both, 300, "middle")}` : ""}
-    <text x="300" y="575" text-anchor="middle" font-family="${SERIF}" font-style="italic" font-size="22" fill="#f2e8d5">${esc(c.label)}</text>
-    <text x="560" y="575" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="16" fill="#f2e8d5" opacity=".6">encore</text>
+    <circle cx="300" cy="303" r="7" fill="${BG0}"/>
+    <text x="300" y="278" text-anchor="middle" font-family="${SERIF}" font-size="58" fill="${INK}">${c.score}%</text>
+    <text x="300" y="338" text-anchor="middle" font-family="${SANS}" font-size="11" font-weight="800" letter-spacing="3" fill="${INK}" opacity=".7">IN SYNC</text>
+    <text x="40" y="70" font-family="${SANS}" font-size="13" font-weight="800" letter-spacing="3" fill="${CREAM}" opacity=".75">SIDE A · ${esc(trunc(me.n, 16).toUpperCase())}</text>
+    <text x="560" y="70" text-anchor="end" font-family="${SANS}" font-size="13" font-weight="800" letter-spacing="3" fill="${CREAM}" opacity=".75">SIDE B · ${esc(trunc(them.n, 16).toUpperCase())}</text>
+    ${c.both.length ? `<text x="300" y="440" text-anchor="middle" font-family="${SANS}" font-size="11" font-weight="800" letter-spacing="3" fill="${CREAM}" opacity=".6">YOU BOTH PLAY</text>${list(c.both, 300, "middle")}` : ""}
+    <text x="300" y="575" text-anchor="middle" font-family="${SERIF}" font-style="italic" font-size="22" fill="${CREAM}">${esc(c.label)}</text>
+    <text x="560" y="575" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="16" fill="${CREAM}" opacity=".6">encore</text>
   </svg>`;
 }
 async function renderDuet(opts = {}) {
@@ -984,8 +990,8 @@ async function renderDuet(opts = {}) {
   localStorage.removeItem("encorePendingDuet");
   STAGE().innerHTML = `<div class="lc-wrap duet-result"><div class="duet-svg">${svg}</div>
     <div class="lc-info"><div class="p-kicker">Split Single · you × ${esc(them.n)}</div><h1>${c.score}% in sync</h1>
-      <div class="say" style="color:rgba(242,232,213,.75);font-size:17px"><i class="serif">${esc(c.label)}.</i> ${c.both.length ? `You both lean on <b>${c.both.slice(0, 3).map(esc).join("</b>, <b>")}</b>.` : "Not a single artist in common. Wild."}</div>
-      ${c.shared.length ? `<div class="say" style="margin-top:12px;color:rgba(242,232,213,.75)">Your shared anthem${c.shared.length > 1 ? "s" : ""}: ${c.shared.slice(0, 3).map(([n, a]) => `<b>${esc(n)}</b> (${esc(a)})`).join(", ")}.</div>` : ""}
+      <div class="say" style="color:rgba(${CRGB},.75);font-size:17px"><i class="serif">${esc(c.label)}.</i> ${c.both.length ? `You both lean on <b>${c.both.slice(0, 3).map(esc).join("</b>, <b>")}</b>.` : "Not a single artist in common. Wild."}</div>
+      ${c.shared.length ? `<div class="say" style="margin-top:12px;color:rgba(${CRGB},.75)">Your shared anthem${c.shared.length > 1 ? "s" : ""}: ${c.shared.slice(0, 3).map(([n, a]) => `<b>${esc(n)}</b> (${esc(a)})`).join(", ")}.</div>` : ""}
       <div class="duet-cols">
         <div><div class="p-kicker">${esc(them.n)} could put you onto</div>${c.forYou.length ? c.forYou.map((n) => `<div class="duet-item">${esc(n)}</div>`).join("") : `<div class="duet-item dim">You already know all their favorites</div>`}</div>
         <div><div class="p-kicker">You could put them onto</div>${c.forThem.length ? c.forThem.map((n) => `<div class="duet-item">${esc(n)}</div>`).join("") : `<div class="duet-item dim">They know all of yours</div>`}</div>
@@ -1078,24 +1084,24 @@ function ugCompute(artists) {
     unknown: artists.filter((a) => !a.found).length, known };
 }
 function ugSVG(c, label) {
-  const [name, line] = ugLabel(c.index), p = pal("ug" + c.index), cols = ["#f2e8d5", "#c9b48f", "#8a7a63", "#4d443a"];
+  const [name, line] = ugLabel(c.index), p = pal("ug" + c.index), cols = [CREAM, mixHex(CREAM, BG0, .25), mixHex(CREAM, BG0, .55), mixHex(CREAM, BG0, .8)];
   let x = 60;
   const bar = c.tiers.map(([n, f], i) => { const wdt = Math.max(0, f * 480); const r = `<rect x="${x}" y="430" width="${wdt}" height="26" fill="${cols[i]}"/>`; x += wdt; return r; }).join("");
   const needle = -90 + (c.index / 100) * 180;   // left = main stage, right = deep cuts
   return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
-    <rect width="600" height="600" fill="#12100e"/><rect width="600" height="600" fill="${p.b}" opacity=".35"/>
-    <text x="60" y="76" font-family="${SANS}" font-size="13" font-weight="800" letter-spacing="3.5" fill="#f2e8d5" opacity=".7">UNDERGROUND INDEX · ${esc(label.toUpperCase())}</text>
-    <path d="M150,330 A150,150 0 0 1 450,330" fill="none" stroke="#f2e8d5" stroke-opacity=".15" stroke-width="22" stroke-linecap="round"/>
+    <rect width="600" height="600" fill="${BG0}"/><rect width="600" height="600" fill="${p.b}" opacity=".35"/>
+    <text x="60" y="76" font-family="${SANS}" font-size="13" font-weight="800" letter-spacing="3.5" fill="${CREAM}" opacity=".7">UNDERGROUND INDEX · ${esc(label.toUpperCase())}</text>
+    <path d="M150,330 A150,150 0 0 1 450,330" fill="none" stroke="${CREAM}" stroke-opacity=".15" stroke-width="22" stroke-linecap="round"/>
     <path d="M150,330 A150,150 0 0 1 450,330" fill="none" stroke="${p.a}" stroke-width="22" stroke-linecap="round" stroke-dasharray="${(c.index / 100) * 471} 999"/>
-    <circle cx="${300 + 150 * Math.sin(needle * Math.PI / 180)}" cy="${330 - 150 * Math.cos(needle * Math.PI / 180)}" r="17" fill="#f2e8d5" stroke="#12100e" stroke-width="5"/>
-    <text x="300" y="318" text-anchor="middle" font-family="${SERIF}" font-size="84" fill="#f2e8d5">${c.index}</text>
-    <text x="300" y="380" text-anchor="middle" font-family="${SERIF}" font-style="italic" font-size="30" fill="#f2e8d5">${esc(name)}</text>
-    <text x="150" y="356" text-anchor="middle" font-family="${SANS}" font-size="11" fill="#f2e8d5" opacity=".5">MAIN STAGE</text>
-    <text x="450" y="356" text-anchor="middle" font-family="${SANS}" font-size="11" fill="#f2e8d5" opacity=".5">DEEP CUTS</text>
+    <circle cx="${300 + 150 * Math.sin(needle * Math.PI / 180)}" cy="${330 - 150 * Math.cos(needle * Math.PI / 180)}" r="17" fill="${CREAM}" stroke="${BG0}" stroke-width="5"/>
+    <text x="300" y="318" text-anchor="middle" font-family="${SERIF}" font-size="84" fill="${CREAM}">${c.index}</text>
+    <text x="300" y="380" text-anchor="middle" font-family="${SERIF}" font-style="italic" font-size="30" fill="${CREAM}">${esc(name)}</text>
+    <text x="150" y="356" text-anchor="middle" font-family="${SANS}" font-size="11" fill="${CREAM}" opacity=".5">MAIN STAGE</text>
+    <text x="450" y="356" text-anchor="middle" font-family="${SANS}" font-size="11" fill="${CREAM}" opacity=".5">DEEP CUTS</text>
     ${bar}
-    ${c.tiers.map(([n, f], i) => `<text x="${60 + i * 125}" y="486" font-family="${SANS}" font-size="12" fill="#f2e8d5" opacity=".75"><tspan fill="${cols[i]}">■</tspan> ${n} ${Math.round(f * 100)}%</text>`).join("")}
-    ${c.deepest ? `<text x="60" y="534" font-family="${SERIF}" font-size="17" fill="#f2e8d5" opacity=".85">Deepest favourite: ${esc(trunc(c.deepest.artist_name, 28))} (${c.deepest.users < 5 ? "barely anyone else" : fmt(c.deepest.users) + " listeners"})</text>` : ""}
-    <text x="540" y="566" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="20" fill="#f2e8d5" opacity=".8">encore</text>
+    ${c.tiers.map(([n, f], i) => `<text x="${60 + i * 125}" y="486" font-family="${SANS}" font-size="12" fill="${CREAM}" opacity=".75"><tspan fill="${cols[i]}">■</tspan> ${n} ${Math.round(f * 100)}%</text>`).join("")}
+    ${c.deepest ? `<text x="60" y="534" font-family="${SERIF}" font-size="17" fill="${CREAM}" opacity=".85">Deepest favourite: ${esc(trunc(c.deepest.artist_name, 28))} (${c.deepest.users < 5 ? "barely anyone else" : fmt(c.deepest.users) + " listeners"})</text>` : ""}
+    <text x="540" y="566" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="20" fill="${CREAM}" opacity=".8">encore</text>
   </svg>`;
 }
 async function renderUG() {
@@ -1111,7 +1117,7 @@ async function renderUG() {
   setTimeout(() => Snd.reveal("ug" + c.index), 150);
   STAGE().innerHTML = `<div class="lc-wrap"><div class="duet-svg">${svg}</div><div class="lc-info">
     <div class="p-kicker">Underground Index · ${esc(label)}</div><h1>${c.index}<span style="font-size:.45em;opacity:.5"> / 100</span></h1>
-    <div class="say" style="color:rgba(242,232,213,.75);font-size:17px"><i class="serif">${esc(name)}.</i> ${esc(line)}</div>
+    <div class="say" style="color:rgba(${CRGB},.75);font-size:17px"><i class="serif">${esc(name)}.</i> ${esc(line)}</div>
     <div class="ug-list">${artists.filter((a) => a.found).slice(0, 12).map((a) => `<div class="axis-row"><span title="${esc(a.artist_name)}">${esc(trunc(a.artist_name, 16))}</span><span class="b"><i style="width:${Math.max(3, ugScore(a.users) * 100)}%"></i></span><span>${a.users >= 1000 ? fmt(a.users / 1000) + "k" : fmt(a.users)}</span></div>`).join("")}</div>
     <p class="sub2" style="font-size:12.5px;margin:6px 0 0;text-align:left">Your most-played artists. Longer bars are more underground; numbers are their listeners on ListenBrainz. ${c.unknown ? `${c.unknown} of your top artists aren't in MusicBrainz at all, which usually means very small, so they count as deep underground. ` : ""}Popularity is measured among ListenBrainz's listeners, who lean towards indie and rock, so rap and pop artists can look smaller there than they are.</p>
     ${rangeChips()}
@@ -1139,18 +1145,18 @@ function posterSVG({ title, covers, songs, artists, mins, streams, find }) {
   const p = pal("box" + title), n = covers.length >= 9 ? 3 : covers.length >= 4 ? 2 : 1, sz = 1080 / n;
   const tiles = covers.slice(0, n * n).map((u, i) => `<image href="${esc(u)}" x="${(i % n) * sz}" y="${Math.floor(i / n) * sz}" width="${sz}" height="${sz}" preserveAspectRatio="xMidYMid slice"/>`).join("");
   const list = (head, rows, x) => `<text x="${x}" y="1330" font-family="${SANS}" font-size="22" font-weight="800" letter-spacing="5" fill="${p.a}">${head}</text>
-    ${rows.slice(0, 5).map((r, i) => `<text x="${x}" y="${1388 + i * 56}" font-family="${SERIF}" font-size="34" fill="#f2e8d5"><tspan fill-opacity=".45">${i + 1}</tspan>  ${esc(trunc(r, 22))}</text>`).join("")}`;
+    ${rows.slice(0, 5).map((r, i) => `<text x="${x}" y="${1388 + i * 56}" font-family="${SERIF}" font-size="34" fill="${CREAM}"><tspan fill-opacity=".45">${i + 1}</tspan>  ${esc(trunc(r, 22))}</text>`).join("")}`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920">
-    <defs><linearGradient id="boxfade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0f0d0c" stop-opacity="0"/><stop offset="1" stop-color="#0f0d0c"/></linearGradient></defs>
-    <rect width="1080" height="1920" fill="#0f0d0c"/><rect width="1080" height="1080" fill="${p.b}"/>${tiles}
+    <defs><linearGradient id="boxfade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${BG0}" stop-opacity="0"/><stop offset="1" stop-color="${BG0}"/></linearGradient></defs>
+    <rect width="1080" height="1920" fill="${BG0}"/><rect width="1080" height="1080" fill="${p.b}"/>${tiles}
     <rect y="560" width="1080" height="522" fill="url(#boxfade)"/>
-    <text x="64" y="1120" font-family="${SERIF}" font-size="230" letter-spacing="-10" fill="#f2e8d5">${esc(title)}</text>
-    <text x="64" y="1204" font-family="${SERIF}" font-style="italic" font-size="44" fill="#f2e8d5" fill-opacity=".85">${fmt(mins)} minutes, ${fmt(streams)} plays</text>
-    <line x1="64" x2="1016" y1="1256" y2="1256" stroke="#f2e8d5" stroke-opacity=".2"/>
+    <text x="64" y="1120" font-family="${SERIF}" font-size="230" letter-spacing="-10" fill="${CREAM}">${esc(title)}</text>
+    <text x="64" y="1204" font-family="${SERIF}" font-style="italic" font-size="44" fill="${CREAM}" fill-opacity=".85">${fmt(mins)} minutes, ${fmt(streams)} plays</text>
+    <line x1="64" x2="1016" y1="1256" y2="1256" stroke="${CREAM}" stroke-opacity=".2"/>
     ${list("SONGS", songs, 64)}${list("ARTISTS", artists, 560)}
-    ${find ? `<text x="64" y="1740" font-family="${SERIF}" font-size="34" fill="#f2e8d5" fill-opacity=".8">Best find: ${esc(trunc(find, 34))}</text>` : ""}
-    <text x="64" y="1846" font-family="${SANS}" font-size="22" letter-spacing="4" fill="#f2e8d5" fill-opacity=".5">${esc(trunc(userName(), 26).toUpperCase())}</text>
-    <text x="1016" y="1850" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="50" fill="#f2e8d5">encore</text></svg>`;
+    ${find ? `<text x="64" y="1740" font-family="${SERIF}" font-size="34" fill="${CREAM}" fill-opacity=".8">Best find: ${esc(trunc(find, 34))}</text>` : ""}
+    <text x="64" y="1846" font-family="${SANS}" font-size="22" letter-spacing="4" fill="${CREAM}" fill-opacity=".5">${esc(trunc(userName(), 26).toUpperCase())}</text>
+    <text x="1016" y="1850" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="50" fill="${CREAM}">encore</text></svg>`;
 }
 
 async function renderBox(opts = {}) {
@@ -1224,7 +1230,7 @@ async function renderMix(opts = {}) {
   if (first) first.cover = (await first.load()).slice(0, 4);
   if (P.view !== "mix") return;
   STAGE().innerHTML = `<div class="disco"><div class="p-kicker">Records to go</div><h1>Take one with you.</h1>
-    <p class="say" style="color:rgba(242,232,213,.6);margin:0 0 26px">Pick a record, check the tracklist, and save it to Spotify as a private playlist.</p>
+    <p class="say" style="color:rgba(${CRGB},.6);margin:0 0 26px">Pick a record, check the tracklist, and save it to Spotify as a private playlist.</p>
     <div class="crate">${records.map((r) => `<button class="sleeve" data-mix="${esc(r.key)}"><div class="sl">${vinylHTML(big((r.cover || [])[0]), r.key)}${coverSVG("mix" + r.key, { title: r.title, subtitle: "mixtape", imgs: (r.cover || []).map(big) })}</div><h3>${esc(r.title)}</h3><p>${esc(r.sub)}</p></button>`).join("")}</div></div>`;
   $$("[data-mix]", STAGE()).forEach((b) => (b.onclick = () => showRecord(records.find((r) => r.key === b.dataset.mix))));
 }
@@ -1280,12 +1286,12 @@ function drawRace(ctx, d, pics, ms, st = raceState()) {
   const mx = Math.max(1, ...rows.map((r) => r.v));
   st.max = st.max ? st.max + (mx - st.max) * Math.min(1, ease * 1.6) : mx;
   const max = Math.max(1, st.max);
-  ctx.fillStyle = "#0f0d0c"; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = BG0; ctx.fillRect(0, 0, W, H);
   ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
-  ctx.fillStyle = "#f2e8d5"; ctx.globalAlpha = 0.6; ctx.font = `800 22px ${SANS}`; ctx.fillText(`THE CHART RACE · ${d.year}`, 48, 76); ctx.globalAlpha = 1;
+  ctx.fillStyle = CREAM; ctx.globalAlpha = 0.6; ctx.font = `800 22px ${SANS}`; ctx.fillText(`THE CHART RACE · ${d.year}`, 48, 76); ctx.globalAlpha = 1;
   const ts = d.frames[i].ts + (d.frames[j].ts - d.frames[i].ts) * k - 3 * 86400;
   ctx.font = `500 96px ${SERIF}`; ctx.fillText(new Date(ts * 1000).toLocaleDateString(undefined, { month: "long" }), 44, 180);
-  ctx.fillStyle = "rgba(242,232,213,.12)"; ctx.fillRect(48, 206, W - 96, 6);
+  ctx.fillStyle = `rgba(${CRGB},.12)`; ctx.fillRect(48, 206, W - 96, 6);
   ctx.fillStyle = st.accent || "#ff7a45"; ctx.fillRect(48, 206, (W - 96) * (n > 1 ? pos / (n - 1) : 1), 6);
   for (let q = rows.length - 1; q >= 0; q--) {
     const r = rows[q];
@@ -1297,10 +1303,10 @@ function drawRace(ctx, d, pics, ms, st = raceState()) {
     const im = pics.get(r.n);
     if (im) ctx.drawImage(im, 52, y + 4, 72, 72); else { ctx.fillStyle = p.a; ctx.fillRect(52, y + 4, 72, 72); }
     ctx.restore();
-    ctx.fillStyle = "#f2e8d5"; ctx.font = `600 28px ${SANS}`; ctx.fillText(trunc(r.n, 24), 140, y + 37);
+    ctx.fillStyle = CREAM; ctx.font = `600 28px ${SANS}`; ctx.fillText(trunc(r.n, 24), 140, y + 37);
     ctx.globalAlpha *= 0.75; ctx.font = `500 22px ${SANS}`; ctx.fillText(`${fmt(Math.round(r.v))} plays`, 140, y + 67);
   }
-  ctx.globalAlpha = 0.8; ctx.textAlign = "right"; ctx.fillStyle = "#f2e8d5"; ctx.font = `italic 34px ${SERIF}`; ctx.fillText("encore", W - 48, H - 40);
+  ctx.globalAlpha = 0.8; ctx.textAlign = "right"; ctx.fillStyle = CREAM; ctx.font = `italic 34px ${SERIF}`; ctx.fillText("encore", W - 48, H - 40);
   ctx.textAlign = "left"; ctx.font = `500 22px ${SANS}`; ctx.globalAlpha = 0.5; ctx.fillText(trunc(userName(), 30), 48, H - 40); ctx.globalAlpha = 1;
 }
 async function renderRace(opts = {}) {

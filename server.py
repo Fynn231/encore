@@ -738,6 +738,36 @@ NODE = shutil.which("node") or next((p for p in ("/opt/homebrew/bin/node", "/usr
 sync_due = threading.Event()
 
 
+PREF_THEMES = {"lime", "violet", "rose", "ice", "ember"}
+PREF_ICONS = {"vinyl", "ring", "bars", "mono", "solid"}
+
+
+def set_mac_app_icon(data_url):
+    """Sets a custom icon on the encore Mac app with NSWorkspace (what Finder's Get Info > paste icon does), so the app
+    bundle and its signature are left alone. Only touches an app named encore.app in an Applications folder."""
+    import base64
+    if sys.platform != "darwin":
+        raise ValueError("The app icon can only be changed on a Mac.")
+    m = re.match(r"^data:image/png;base64,([A-Za-z0-9+/=]+)$", data_url or "")
+    raw = base64.b64decode(m.group(1)) if m else b""
+    if not raw.startswith(b"\x89PNG") or len(raw) > 4_000_000:
+        raise ValueError("That wasn't a usable icon image.")
+    app = next((p for p in (os.path.expanduser("~/Applications/encore.app"), "/Applications/encore.app") if os.path.isdir(p)), None)
+    if not app:
+        raise ValueError("Couldn't find encore.app in your Applications folder. Install it first (menu > Install as an app).")
+    png = os.path.join(DATA, "app-icon.png")
+    with open(png, "wb") as f:
+        f.write(raw)
+    js = ('ObjC.import("AppKit"); var img = $.NSImage.alloc.initWithContentsOfFile(%s);'
+          ' if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(img, %s, 0)) { throw new Error("macOS refused"); }') % (json.dumps(png), json.dumps(app))
+    r = subprocess.run(["osascript", "-l", "JavaScript", "-e", js], capture_output=True, text=True, timeout=30)
+    if r.returncode:
+        raise ValueError("macOS blocked this. Either allow Python under System Settings > Privacy & Security > App Management and try again, "
+                         "or use the saved PNG: Get Info on encore.app, then paste it over the small icon at the top.")
+    subprocess.run(["touch", app], timeout=10)
+    return {"ok": True, "app": app}
+
+
 def run_device_sync():
     try:
         r = subprocess.run([NODE, os.path.join(ROOT, "sync", "mac-sync.js")], capture_output=True, text=True, timeout=240,
@@ -2110,6 +2140,7 @@ ROUTES = {
     "/api/clock": api_clock, "/api/calendar": api_calendar, "/api/recent": api_recent, "/api/years": api_years,
     "/api/insights": api_insights, "/api/artist": api_artist, "/api/track": api_track, "/api/search": api_search,
     "/api/offline": lambda q: {"sessions": offline_sessions()},
+    "/api/prefs": lambda q: {"prefs": meta_get("prefs")},
     "/api/devsync": lambda q: {"background": bool(NODE), "on": bool((read_json(CONFIG_PATH, {}) or {}).get("sync_code")), "last": meta_get("devsync")},
     "/api/day": api_day, "/api/play/race": api_play_race, "/api/play/period": api_play_period, "/api/play/months": api_play_months, "/api/play/rewind": api_play_rewind, "/api/play/moments": api_play_moments,
     "/api/now": api_now, "/api/play/eras": api_play_eras, "/api/play/firsts": api_play_firsts,
@@ -2234,6 +2265,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, {"sessions": offline_sessions()})
                 try:
                     return self.send(200, offline_add(o))
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
+            if u.path == "/api/prefs":   # theme + app icon, kept here so the background device sync can carry them
+                o = json.loads(body or b"{}")
+                if o.get("theme") not in PREF_THEMES or o.get("icon") not in PREF_ICONS or not isinstance(o.get("at"), int):
+                    return self.send(400, {"error": "bad prefs"})
+                cur = meta_get("prefs") or {}
+                if o["at"] > cur.get("at", 0):
+                    meta_set("prefs", {"theme": o["theme"], "icon": o["icon"], "at": o["at"]})
+                return self.send(200, {"prefs": meta_get("prefs")})
+            if u.path == "/api/icon/mac":   # give the installed Mac app a custom icon (Finder-style: the app itself isn't modified)
+                try:
+                    return self.send(200, set_mac_app_icon(json.loads(body or b"{}").get("png", "")))
                 except ValueError as e:
                     return self.send(400, {"error": str(e)})
             if u.path == "/api/devsync":
