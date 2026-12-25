@@ -152,6 +152,13 @@ main { position: relative; z-index: 1; max-width: 1320px; margin: 0 auto; paddin
 body.busy main .card, body.busy main .hero { opacity: .55; transition: opacity .15s; }
 main .card, main .hero { transition: opacity .25s; }
 
+/* app icon picker */
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 10px; margin: 16px 0; }
+.icon-opt { display: grid; justify-items: center; gap: 6px; padding: 10px 6px; border-radius: 14px; background: var(--surface-2); font-size: 12px; color: var(--muted); }
+.icon-opt img { width: 64px; height: 64px; border-radius: 14px; }
+.icon-opt.on { box-shadow: 0 0 0 2px var(--accent); color: var(--text); }
+.icon-opt:hover { background: var(--surface-3); }
+
 /* guided ListenBrainz join */
 #lbjoin { z-index: 80; }
 .lbdots { display: flex; gap: 6px; margin-top: 22px; }

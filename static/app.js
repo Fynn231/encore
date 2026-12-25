@@ -68,6 +68,45 @@ function art(url, name, cls = "") {
 }
 
 const tintCache = new Map();
+/* ── app icon picker: pick a style, see it in your theme, save it or put it on the Mac app ── */
+function openIconPicker() {
+  let el = $("#iconDlg");
+  if (!el) { el = document.createElement("div"); el.id = "iconDlg"; el.className = "palette"; document.body.appendChild(el); el.addEventListener("click", (e) => { if (e.target === el) el.hidden = true; }); }
+  const paint = () => {
+    const cur = EncoreTheme.getIcon(), th = EncoreTheme.get();
+    el.innerHTML = `<div class="palette-box sync-box"><h2>App icon</h2>
+      <p class="sub">Pick a look. It follows your theme, so changing the theme recolours it. The icon on this page and the one your browser uses for "Add to Home Screen" change right away.</p>
+      <div class="icon-grid">${EncoreTheme.icons.map(([id, name]) => `<button class="icon-opt${id === cur ? " on" : ""}" data-icon="${id}" aria-pressed="${id === cur}"><img alt="" src="${EncoreTheme.iconURL(id, th, 128)}"><span>${name}</span></button>`).join("")}</div>
+      <div class="off-btns"><button class="btn primary" data-i="save">Save icon (PNG)</button>${MODE === "server" ? `<button class="btn" data-i="mac">Use on my Mac app</button>` : ""}<button class="btn" data-i="close">Done</button></div>
+      <p class="sub" id="iconNote">${MODE === "server" ? "Your Mac app's icon changes in Finder straight away; the Dock may need a moment or a relaunch." : "Apps you've already installed keep the icon they had. Reinstall, or set the saved PNG as the icon yourself (on a Mac: Get Info, then paste it onto the icon at the top)."}</p></div>`;
+    el.hidden = false;
+    el.querySelectorAll("[data-icon]").forEach((b) => (b.onclick = () => { EncoreTheme.setIcon(b.dataset.icon); paint(); }));
+    el.querySelector("[data-i=save]").onclick = () => EncoreTheme.download();
+    el.querySelector("[data-i=close]").onclick = () => (el.hidden = true);
+    const mac = el.querySelector("[data-i=mac]");
+    if (mac) mac.onclick = async () => {
+      mac.disabled = true;
+      try { await api("/api/icon/mac", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ png: EncoreTheme.iconURL(EncoreTheme.getIcon(), EncoreTheme.get(), 1024) }) }); toast("Mac app icon updated."); }
+      catch (e) { $("#iconNote").textContent = e.message; EncoreTheme.download(); }   // fall back to a saved PNG you can paste in Get Info
+      mac.disabled = false;
+    };
+  };
+  paint();
+}
+document.addEventListener("encore:theme", () => { const d = $("#iconDlg"); if (d && !d.hidden) openIconPicker(); });
+
+/* Mac version: theme + icon live on the local server (so the background sync can carry them) */
+async function syncPrefsWithServer() {
+  if (MODE !== "server") return;
+  try {
+    const { prefs } = await api("/api/prefs"), mine = EncoreTheme.prefs();
+    if (prefs && prefs.at > mine.at) EncoreTheme.applyPrefs(prefs);
+    else if (mine.at > ((prefs && prefs.at) || 0)) await api("/api/prefs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(mine) });
+  } catch {}
+}
+const pushPrefs = () => { if (MODE === "server") syncPrefsWithServer(); };
+document.addEventListener("encore:theme", pushPrefs); document.addEventListener("encore:icon", pushPrefs);
+
 function fillSwatches() {
   const box = $("#menu .swatches");
   if (!box) return;
@@ -559,6 +598,7 @@ async function pollStatus() {
     const st = await api("/api/status");
     const first = !S.status;
     S.status = st;
+    syncPrefsWithServer();
     renderSync(st);
     if (first) maybeSetup(st);
     const lt = st.counts.last_ts;
@@ -1044,6 +1084,7 @@ document.addEventListener("click", (e) => {
     const a = act.dataset.act;
     if (a === "install") installHelp();
     if (a === "about") { location.href = "about"; return; }
+    if (a === "icon") { openIconPicker(); return; }
     if (a === "backup") backupData();
     if (a === "devsync" && window.openDeviceSync) openDeviceSync();
     if (a === "lb") {
@@ -1091,7 +1132,7 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   MODE = await detectMode();
   if (MODE === "local") {
     document.body.classList.add("local");
-    $("#menu").innerHTML = `<button data-act="about">About encore</button><div class="swatches" role="group" aria-label="Colour theme"><span>Theme</span></div>`+`<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button><button data-act="devsync" hidden>Sync my devices…</button><button data-act="backup">Back up my data…</button>
+    $("#menu").innerHTML = `<button data-act="about">About encore</button><div class="swatches" role="group" aria-label="Colour theme"><span>Theme</span></div>`+`<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button><button data-act="devsync" hidden>Sync my devices…</button><button data-act="icon">App icon…</button><button data-act="backup">Back up my data…</button>
       <button data-act="demo">Load demo data</button><button data-act="wipe" class="danger">Delete my data from this device</button>`;
     if ("serviceWorker" in navigator) {
       // when an updated version takes over, reload once so old and new files never mix (skipped on a first-ever visit)

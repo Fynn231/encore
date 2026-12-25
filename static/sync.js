@@ -39,20 +39,21 @@ const SyncCore = (() => {
      play came from is left out, so two devices that learned of one play differently don't keep re-uploading it. */
   const identity = (p) => [p[0], String(p[2]).toLowerCase(), String(p[3]).toLowerCase(), p[5], p[1] ? 1 : 0, p[4] ? 1 : 0, p[6] == null ? "" : p[6]].join("\t");
   const monthOf = (ts) => new Date(ts * 1000).toISOString().slice(0, 7);
-  async function split(backup) {
+  async function split(backup, prefs) {   // prefs: {theme, icon, at} rides along in the "meta" chunk
     const months = new Map();
     for (const p of backup.plays) { const m = monthOf(p[0]); (months.get(m) || months.set(m, []).get(m)).push(p); }
     const out = new Map();
     for (const [m, plays] of months) out.set(m, { data: { plays }, rows: plays.map(identity).sort(), n: plays.length });
     const sessions = (backup.offline || []).map((s) => [s.start, s.end, s.ms].join("\t")).sort(), gone = [...(backup.offline_deleted || [])].sort();
-    if (sessions.length || gone.length) out.set("meta", { data: { offline: backup.offline || [], offline_deleted: backup.offline_deleted || [] }, rows: [...sessions, ...gone.map((id) => "x" + id)], n: sessions.length + gone.length });
+    const pr = prefs && prefs.at ? { theme: prefs.theme, icon: prefs.icon, at: prefs.at } : null;
+    if (sessions.length || gone.length || pr) out.set("meta", { data: { offline: backup.offline || [], offline_deleted: backup.offline_deleted || [], ...(pr ? { prefs: pr } : {}) }, rows: [...sessions, ...gone.map((id) => "x" + id), ...(pr ? ["p" + JSON.stringify(pr)] : [])], n: sessions.length + gone.length + (pr ? 1 : 0) });
     for (const c of out.values()) c.hash = hex(await crypto.subtle.digest("SHA-256", enc.encode(c.rows.join("\n")))).slice(0, 24);
     return out;
   }
 
   /* One sync: take in anything other devices changed, then upload the months this device has that the relay doesn't.
      `state` remembers what was seen last time and is updated in place. */
-  async function run({ url, code, api, state, fetcher = (...a) => fetch(...a) }) {
+  async function run({ url, code, api, state, prefs = null, fetcher = (...a) => fetch(...a) }) {
     const k = await derive(code);
     const call = (path, opts = {}) => fetcher(`${url}/v1/${k.space}${path}`, { ...opts, headers: { Authorization: "Bearer " + k.token, ...(opts.headers || {}) } });
     const fail = async (r) => { const j = await r.json().catch(() => ({})); throw new Error(j.error ? "Sync: " + j.error : "Sync failed (" + r.status + ")"); };
@@ -62,7 +63,8 @@ const SyncCore = (() => {
       const listing = await call("");
       if (!listing.ok) await fail(listing);
       const remote = (await listing.json()).chunks;
-      let local = await split(await api("/api/backup"));
+      const snap = async () => split(await api("/api/backup"), prefs && prefs.get());
+      let local = await snap();
 
       // 1) download months that changed elsewhere (or that this device has lost rows from)
       const incoming = { encore_backup: 1, plays: [], offline: [], offline_deleted: [] }, got = [];
@@ -78,12 +80,14 @@ const SyncCore = (() => {
         incoming.plays.push(...(data.plays || []));
         incoming.offline.push(...(data.offline || []));
         incoming.offline_deleted.push(...(data.offline_deleted || []));
+        if (data.prefs && (!incoming.prefs || data.prefs.at > incoming.prefs.at)) incoming.prefs = data.prefs;
         got.push([name, r.headers.get("X-Version") || version]);
       }
       if (got.length) {
         const r = await api("/api/import?name=encore-sync.json", { method: "POST", body: new File([JSON.stringify(incoming)], "encore-sync.json") });
         result.received += (r.added || 0) + (r.merged || 0);
-        local = await split(await api("/api/backup"));
+        if (prefs && incoming.prefs && incoming.prefs.at > (prefs.get().at || 0)) { await prefs.set(incoming.prefs); result.prefs = true; }
+        local = await snap();
         for (const [name, version] of got) state[name] = { version, n: local.has(name) ? local.get(name).n : 0, hash: state[name] && state[name].hash };
       }
 
@@ -93,7 +97,7 @@ const SyncCore = (() => {
         const seen = state[name], version = remote[name];
         if (version && seen && seen.hash === chunk.hash && seen.version === version) continue;
         if (got.some(([g]) => g === name)) {   // just downloaded: only upload if this device knows more than the copy there
-          const theirs = (await split(incoming)).get(name);
+          const theirs = (await split(incoming, incoming.prefs)).get(name);
           if (theirs && theirs.hash === chunk.hash) { state[name] = { version: state[name].version, n: chunk.n, hash: chunk.hash }; continue; }
         }
         const r = await call("/" + name, { method: "PUT", headers: { "Content-Type": "application/octet-stream", "X-If-Version": version || "" }, body: await seal(k, name, chunk.data) });
@@ -133,12 +137,17 @@ if (typeof document !== "undefined") (() => {
     } catch {}
   }
 
+  // theme + app icon travel with the sync; on the Mac version they live on the local server so the background sync can carry them too
+  const PREFS = {
+    get: () => EncoreTheme.prefs(),
+    set: (p) => { EncoreTheme.applyPrefs(p); if (S.status && !S.status.local) api("/api/prefs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p) }).catch(() => {}); },
+  };
   async function syncNow({ quiet = true } = {}) {
     const s = saved();
     if (!s || running || !S.status || S.status.demo && !S.status.local) return running;
     running = (async () => {
       try {
-        const r = await SyncCore.run({ url: URL_, code: s.code, api, state: s.state });
+        const r = await SyncCore.run({ url: URL_, code: s.code, api, state: s.state, prefs: PREFS });
         s.at = Math.floor(Date.now() / 1000); lastError = null;
         if (saved() && saved().code === s.code) save(s);   // not if sync was turned off meanwhile
         if (r.received) { await pollStatus(); await loadAll(); }
@@ -151,6 +160,8 @@ if (typeof document !== "undefined") (() => {
     return running;
   }
   const soon = () => { clearTimeout(timer); timer = setTimeout(() => syncNow(), 4000); };
+  document.addEventListener("encore:theme", () => { if (saved()) soon(); });   // a theme/icon change goes out with the next sync
+  document.addEventListener("encore:icon", () => { if (saved()) soon(); });
 
   function paintMenu() {
     const b = $("#menu [data-act=devsync]"), s = saved();

@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 python3 -m py_compile server.py
 for f in static/*.js sync/*.js sync/*.mjs; do node --check "$f"; done
 node tests/test_vibes.mjs
+node tests/sync_prefs.mjs
 WORK=$(mktemp -d)
 python3 -I tests/engines_py.py "$WORK"
 node tests/engines_js.mjs "$WORK"

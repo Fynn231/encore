@@ -22,7 +22,10 @@ async function api(p, opts) {
   const saved = readJSON(STATE, {});
   const space = (await SyncCore.derive(code)).space;
   const state = saved.space === space ? saved.state : {};   // a new code starts from scratch
-  const result = await SyncCore.run({ url, code, api, state });
+  // theme and app icon live on the server for the Mac version, so this background run can carry them
+  let cur = (await api("/api/prefs")).prefs || { at: 0 };
+  const prefs = { get: () => cur, set: async (p) => { cur = p; await api("/api/prefs", { method: "POST", body: JSON.stringify(p) }); } };
+  const result = await SyncCore.run({ url, code, api, state, prefs });
   fs.writeFileSync(STATE, JSON.stringify({ space, state }), { mode: 0o600 });
   console.log(JSON.stringify(result));
 })().catch((e) => { console.log(JSON.stringify({ error: e.message === "fetch failed" ? "Couldn't reach the sync service." : e.message })); process.exit(1); });
