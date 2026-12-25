@@ -35,4 +35,6 @@ ok(s[1].plays === 1 && s[1].name.endsWith("drop-in"), "a single play is a drop-i
 ok(!V.read(f({ prev: { ms: 0, streams: 0 }, from: 1000, known_from: 1000, span_days: 400 })).lines[0].t.includes("fresh start"), "Lifetime doesn't claim a 'fresh start'");
 ok(V.read(f({ prev: { ms: 0, streams: 0 }, from: 1e9, known_from: 1000, span_days: 30 })).lines[0].t.includes("fresh start"), "a real gap before the month is called a fresh start");
 ok(V.trends(months.slice(0, 3)).every((t) => !t.includes("NaN")), "three months of history give sensible trends");
+ok(V.read(f({ rewind: { restarts: 50, songs: 3, top: { track_name: "All My Love", artist_name: "Amaarae", restarts: 40, longest_run: 30 } } })).lines.some((l) => l.k === "Rewind" && l.t.includes("All My Love") && l.t.includes("2 other songs")), "a heavily restarted song gets a Rewind line");
+ok(!V.read(f({ rewind: { restarts: 1, songs: 1, top: { track_name: "x", artist_name: "y", restarts: 1, longest_run: 1 } } })).lines.some((l) => l.k === "Rewind"), "one stray restart isn't mentioned");
 process.exit(bad ? 1 : 0);
