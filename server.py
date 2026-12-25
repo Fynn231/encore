@@ -1590,7 +1590,9 @@ def api_now(q):
     if not sp.connected():
         return {"playing": False}
     if time.time() - now_cache["at"] < 4:
-        return now_cache["data"]
+        d = now_cache["data"]
+        # the reading gets older while cached: tell the page how old it is so the bar can catch up
+        return dict(d, age_ms=int((time.time() - d["fetched_at"]) * 1000)) if d.get("fetched_at") else d
     try:
         d = sp.get("/me/player", {"additional_types": "track"})
     except SpotifyError as e:
