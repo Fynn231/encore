@@ -267,7 +267,7 @@ function renderNow() {
   }
   cancelAnimationFrame(nowTimer);
   if (!item.last) {
-    const t0 = performance.now(), base = n.progress_ms;
+    const t0 = S.nowAt || performance.now(), base = n.progress_ms;   // measured from when the reading arrived, so re-renders don't reset the bar
     const tick = () => {
       const p = Math.min(n.duration_ms, base + (n.playing ? performance.now() - t0 : 0));
       const bar = $("#pbar"); if (!bar) return;
@@ -546,7 +546,12 @@ async function refreshList(kind) {
 }
 
 async function pollNow() {
-  try { S.now = await api("/api/now"); renderNow(); } catch {}
+  try {
+    const t0 = performance.now(), n = await api("/api/now");
+    // Spotify's position was read some time ago (cache age) and the reply took time to arrive: add both so the bar matches the music
+    if (n && n.playing) n.progress_ms += (n.age_ms || 0) + (performance.now() - t0) / 2;
+    S.now = n; S.nowAt = performance.now(); renderNow();
+  } catch {}
 }
 
 async function pollStatus() {
@@ -1059,7 +1064,7 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   movedNotice();
   await Promise.all([loadAll(), pollNow()]);
   fillSwatches();
-  setInterval(pollNow, 5000);
+  setInterval(pollNow, 3000);
   setInterval(pollStatus, 20000);
   setInterval(() => api("/api/recent?limit=30").then((r) => { S.data.recent = r.items; renderRecent(r.items); }), 60000);
 })();
