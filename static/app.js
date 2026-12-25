@@ -792,7 +792,51 @@ async function connectListenBrainz(user, errEl) {
       : `Connected ${r.user}. ListenBrainz has no plays yet; make sure Spotify is connected in its settings, then check back in a few minutes.`, 9000);
     $("#setup").hidden = true;
     await pollStatus(); loadAll();
-  } catch (e) { if (errEl) errEl.textContent = e.message; else toast(e.message, 7000); }
+    return true;
+  } catch (e) { if (errEl) errEl.textContent = e.message; else toast(e.message, 7000); return false; }
+}
+
+/* ── guided ListenBrainz join: three short steps, then the history comes down with a progress bar ── */
+function showLBJoin(startAt = 1) {
+  const el = $("#lbjoin") || Object.assign(document.body.appendChild(document.createElement("div")), { id: "lbjoin", className: "setup" });
+  const steps = [
+    ["Make a free account", `Sign up at <a href="https://listenbrainz.org/login/" target="_blank" rel="noopener">listenbrainz.org</a>. Use the "Sign in with MusicBrainz" option and create an account there if you don't have one. Remember your username.`, "https://listenbrainz.org/login/", "Open ListenBrainz"],
+    ["Link Spotify to it", `In ListenBrainz open <b>Settings → Connect services → Spotify</b>, press <b>Connect</b>, then turn on <b>Record listens</b>. From then on it saves every song you play, even with encore closed.`, "https://listenbrainz.org/settings/music-services/details/", "Open the Spotify setting"],
+    ["Tell encore your username", `Type the username you picked. encore pulls in everything ListenBrainz has so far and keeps up from here.`, null, null],
+  ];
+  let at = startAt;
+  const draw = () => {
+    const [h, body, url, label] = steps[at - 1];
+    el.innerHTML = `<div class="setup-box"><div class="brand"><span class="disc"></span>encore</div>
+      <div class="lbdots">${steps.map((_, k) => `<i class="${k + 1 <= at ? "on" : ""}"></i>`).join("")}</div>
+      <p class="lede" style="margin:18px 0 4px">Step ${at} of 3</p>
+      <h1 style="font-size:32px;margin:0 0 10px">${h}</h1>
+      <p class="lede">${body}</p>
+      ${at === 3 ? `<div class="field"><input id="lbUser2" placeholder="Your ListenBrainz username" autocomplete="off" spellcheck="false"><button class="btn primary" id="lbGo2">Connect</button></div><div class="err" id="lbErr2"></div>
+        <div class="lbbar" id="lbBar" hidden><i></i></div><p class="sub" id="lbMsg"></p>`
+      : `<a class="btn primary" href="${url}" target="_blank" rel="noopener">${label} ↗</a>`}
+      <div class="lbnav">${at > 1 ? `<button class="btn" id="lbBack">Back</button>` : ""}${at < 3 ? `<button class="btn" id="lbNext">I've done this</button>` : ""}<button class="btn" id="lbClose" style="margin-left:auto">Not now</button></div>
+    </div>`;
+    el.hidden = false;
+    $("#lbClose").onclick = () => { el.hidden = true; };
+    if ($("#lbBack")) $("#lbBack").onclick = () => { at--; draw(); };
+    if ($("#lbNext")) $("#lbNext").onclick = () => { at++; draw(); };
+    if ($("#lbGo2")) {
+      const go = async () => {
+        const user = $("#lbUser2").value.trim().replace(/^.*listenbrainz\.org\/user\//, "").replace(/\/.*$/, "");
+        if (!user) { $("#lbErr2").textContent = "Enter your username first."; return; }
+        $("#lbGo2").disabled = true; $("#lbErr2").textContent = ""; $("#lbBar").hidden = false; $("#lbMsg").textContent = "Checking ListenBrainz…";
+        const onp = (e) => { $("#lbMsg").textContent = `${fmt(e.detail)} plays downloaded…`; $("#lbBar").classList.add("busy"); };
+        addEventListener("encore:lbprogress", onp);
+        try {
+          if (await connectListenBrainz(user, $("#lbErr2"))) el.hidden = true;
+        } finally { removeEventListener("encore:lbprogress", onp); $("#lbGo2") && ($("#lbGo2").disabled = false); $("#lbBar").hidden = true; }
+      };
+      $("#lbGo2").onclick = go; $("#lbUser2").onkeydown = (e) => { if (e.key === "Enter") go(); };
+      $("#lbUser2").focus();
+    }
+  };
+  draw();
 }
 
 /* ── backup: a file you can import into encore anywhere (another browser, your phone, the Mac version) ── */
@@ -859,10 +903,9 @@ function showLocalSetup(st = S.status || {}) {
       <button class="btn primary" id="setupImport">Choose file…</button>
     </div></div>
     <div class="step"><div class="n">∞</div><div>
-      <h3>Keep it updating with ListenBrainz</h3>
-      <p>Free, with no invite needed. Make a free account at <a href="https://listenbrainz.org" target="_blank" rel="noopener">listenbrainz.org</a>, then in its settings open <b>Connect services → Spotify</b> and turn on listening history. ListenBrainz keeps collecting the plays Spotify reports, even when encore is closed, and encore picks them up whenever you open it. Offline plays usually aren't included.</p>
-      <div class="field"><input id="lbUser" placeholder="Your ListenBrainz username" autocomplete="off" spellcheck="false"><button class="btn" id="lbGo">Connect</button></div>
-      <div class="err" id="lbErr"></div>
+      <h3>Go live with ListenBrainz</h3>
+      <p>Free, no invite and no limit. It takes about two minutes and keeps your stats updating even when encore is closed.</p>
+      <button class="btn primary" id="lbJoin">Set it up with me</button>
     </div></div>
     ${st.can_connect ? `<div class="step"><div class="n">★</div><div>
       <h3>Got an invite? Connect Spotify now</h3>
@@ -888,7 +931,7 @@ function showLocalSetup(st = S.status || {}) {
   $("#setupImport").onclick = () => $("#fileInput").click();
   $("#setupInstall").onclick = installHelp;
   if ($("#setupSync")) $("#setupSync").onclick = () => window.openDeviceSync && openDeviceSync();
-  $("#lbGo").onclick = () => connectListenBrainz($("#lbUser").value, $("#lbErr"));
+  $("#lbJoin").onclick = showLBJoin;
   if ($("#setupConnect")) $("#setupConnect").onclick = async () => (location.href = (await api("/api/local/spotify/login")).url);
   $("#saveName").onclick = () => { localStorage.setItem("encoreName", $("#lname").value.trim()); toast("Saved"); pollStatus(); };
   $("#tryDemo").onclick = async () => { $("#tryDemo").textContent = "Generating…"; await api("/api/local/demo", { method: "POST" }); el.hidden = true; await pollStatus(); loadAll(); };
@@ -1005,7 +1048,7 @@ document.addEventListener("click", (e) => {
     if (a === "devsync" && window.openDeviceSync) openDeviceSync();
     if (a === "lb") {
       if (S.status && S.status.lb_user) { if (confirm("Disconnect ListenBrainz? Plays already saved stay on this device.")) api(MODE === "server" ? "/api/lb/disconnect" : "/api/local/lb/disconnect", { method: "POST" }).then(() => pollStatus()); }
-      else { const u = prompt("Your ListenBrainz username:"); if (u) connectListenBrainz(u); }
+      else if (MODE === "local") showLBJoin(); else { const u = prompt("Your ListenBrainz username:"); if (u) connectListenBrainz(u); }
     }
     if (a === "spconnect") {
       if (S.status && S.status.connected) { if (confirm("Disconnect Spotify? Plays already saved stay on this device.")) api("/api/local/spotify/disconnect", { method: "POST" }).then(() => location.reload()); }
