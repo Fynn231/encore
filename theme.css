@@ -1,0 +1,33 @@
+/* encore themes: colours only. The default is "lime"; pick another from the menu (saved on this device).
+   Everything else in the app reads these variables, so a theme is just a block of values. */
+:root, html[data-theme="lime"] {
+  --bg: #07090d; --surface: #0e1117; --surface-2: #151a23; --surface-3: #1e2430;
+  --line: rgba(255,255,255,.07); --line-2: rgba(255,255,255,.13);
+  --text: #eef1f6; --muted: #a3acbd; --faint: #7b8498;
+  --accent: #c6f432; --accent-2: #5ef2c0; --on-accent: #0b1400; --tint: 198, 244, 50; --tint-theme: 198, 244, 50;
+  --cream: #eef2e6; --cream-rgb: 238, 242, 230; --ink: #0b100a; --play-bg: #07090d; --paper-tint: 198, 244, 50;
+}
+html[data-theme="violet"] {
+  --bg: #090812; --surface: #100f1c; --surface-2: #181628; --surface-3: #221f37;
+  --text: #f0eefb; --muted: #aaa6c8; --faint: #8480a6;
+  --accent: #9d8cff; --accent-2: #ff7ad9; --on-accent: #120a33; --tint: 157, 140, 255; --tint-theme: 157, 140, 255;
+  --cream: #efecfb; --cream-rgb: 239, 236, 251; --ink: #100c22; --play-bg: #090812;
+}
+html[data-theme="rose"] {
+  --bg: #0c0709; --surface: #150d10; --surface-2: #1e1318; --surface-3: #2a1a21;
+  --text: #fbeff2; --muted: #c4a8b0; --faint: #9c7a84;
+  --accent: #ff5d8f; --accent-2: #ffb36b; --on-accent: #2b0511; --tint: 255, 93, 143; --tint-theme: 255, 93, 143;
+  --cream: #fbeef0; --cream-rgb: 251, 238, 240; --ink: #1c0a10; --play-bg: #0c0709;
+}
+html[data-theme="ice"] {
+  --bg: #060a0f; --surface: #0c131b; --surface-2: #121c27; --surface-3: #1a2836;
+  --text: #ecf4fb; --muted: #9fb2c4; --faint: #7790a4;
+  --accent: #4cc9ff; --accent-2: #7df9d2; --on-accent: #03121c; --tint: 76, 201, 255; --tint-theme: 76, 201, 255;
+  --cream: #ebf4fa; --cream-rgb: 235, 244, 250; --ink: #07121a; --play-bg: #060a0f;
+}
+html[data-theme="ember"] {   /* the original warm palette */
+  --bg: #0a0a0d; --surface: #131318; --surface-2: #1a1a21; --surface-3: #23232c;
+  --text: #f3f1ec; --muted: #a19fa9; --faint: #67656f;
+  --accent: #ff7a45; --accent-2: #ffb36b; --on-accent: #1a0a03; --tint: 255, 122, 69; --tint-theme: 255, 122, 69;
+  --cream: #f2e8d5; --cream-rgb: 242, 232, 213; --ink: #17130f; --play-bg: #0c0a09;
+}

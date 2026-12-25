@@ -570,7 +570,7 @@ function tmDraw() {
     <path d="${line}" fill="none" stroke="rgba(242,232,213,.35)" stroke-width="1.5"/>
     <line x1="${pad}" x2="${W - pad}" y1="${base}" y2="${base}" stroke="rgba(242,232,213,.2)"/>
     ${yrs.map((y) => { const xx = x(new Date(y, 0, 1) / 1000); return `<line x1="${xx}" x2="${xx}" y1="${base}" y2="${base + 6}" stroke="rgba(242,232,213,.3)"/><text x="${xx}" y="${base + 20}" text-anchor="middle" font-size="11" fill="rgba(242,232,213,.45)">${y}</text>`; }).join("")}
-    ${T.locked ? `<rect x="${Math.min(gx, tx)}" y="${top}" width="${Math.abs(gx - tx)}" height="${base - top}" fill="rgba(255,122,69,.12)"/>
+    ${T.locked ? `<rect x="${Math.min(gx, tx)}" y="${top}" width="${Math.abs(gx - tx)}" height="${base - top}" fill="var(--accent)" fill-opacity=".14"/>
       <line x1="${tx}" x2="${tx}" y1="${top - 4}" y2="${base}" stroke="var(--good)" stroke-width="2.5"/>` : ""}
     <line x1="${gx}" x2="${gx}" y1="${top - 4}" y2="${base}" stroke="var(--cream)" stroke-width="2.5"/>
     <circle cx="${gx}" cy="${base}" r="9" fill="var(--cream)" stroke="#0c0a09" stroke-width="3"/>
@@ -1262,7 +1262,7 @@ function resumeMix() {   // back from Spotify's permission page: reopen the reco
 let race = null;
 function stopRace() { if (race) { cancelAnimationFrame(race.raf); if (race.rec && race.rec.state !== "inactive") { race.cancelled = true; race.rec.stop(); } race = null; } }
 const RACE_STEP = 650;   // milliseconds per week
-const raceState = () => ({ y: new Map(), max: 0, t: null });
+const raceState = () => ({ y: new Map(), max: 0, t: null, accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() });
 // Values glide between weeks (linear), and each bar's position eases toward its new rank, so nothing jumps or stops.
 function drawRace(ctx, d, pics, ms, st = raceState()) {
   const W = 720, H = 1280, n = d.frames.length, pos = Math.max(0, Math.min(n - 1, ms / RACE_STEP)), i = Math.floor(pos), k = pos - i, j = Math.min(i + 1, n - 1);
@@ -1286,7 +1286,7 @@ function drawRace(ctx, d, pics, ms, st = raceState()) {
   const ts = d.frames[i].ts + (d.frames[j].ts - d.frames[i].ts) * k - 3 * 86400;
   ctx.font = `500 96px ${SERIF}`; ctx.fillText(new Date(ts * 1000).toLocaleDateString(undefined, { month: "long" }), 44, 180);
   ctx.fillStyle = "rgba(242,232,213,.12)"; ctx.fillRect(48, 206, W - 96, 6);
-  ctx.fillStyle = "#ff7a45"; ctx.fillRect(48, 206, (W - 96) * (n > 1 ? pos / (n - 1) : 1), 6);
+  ctx.fillStyle = st.accent || "#ff7a45"; ctx.fillRect(48, 206, (W - 96) * (n > 1 ? pos / (n - 1) : 1), 6);
   for (let q = rows.length - 1; q >= 0; q--) {
     const r = rows[q];
     if (r.rank > 10.2 || r.v <= 0) continue;
