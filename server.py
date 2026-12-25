@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS artists(
 );
 CREATE INDEX IF NOT EXISTS artists_name ON artists(name);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS seeks(id INTEGER PRIMARY KEY, ts INTEGER, track_id TEXT, song TEXT, from_ms INTEGER, to_ms INTEGER);
+CREATE INDEX IF NOT EXISTS seeks_track ON seeks(track_id, ts);
 """
 
 _local = threading.local()
@@ -1044,6 +1046,7 @@ def period_features(f, t, life=None):
         days[k] = days.get(k, 0) + r[1]
     peak_day = min(days.items(), key=lambda x: (-x[1], x[0]))
     skips = [r[6] for r in rows if r[6] is not None]
+    rw = rewind_songs(rewind_runs([(r[0], r[1], r[2], r[4], r[3], r[5]) for r in rows]))
     out = {k: v for k, v in cur.items() if not k.startswith("_")}
     out.update({
         "from": f, "to": t, "span_days": max(1, math.floor(span / 86400 + 0.5)),
@@ -1055,6 +1058,8 @@ def period_features(f, t, life=None):
         "sessions": len(sess), "longest_session": math.floor(max(sess) + 0.5), "avg_session": math.floor(sum(sess) / len(sess) + 0.5),
         "peak_hour": cur["hours"].index(max(cur["hours"])), "peak_day": {"date": peak_day[0], "ms": peak_day[1]},
         "skip_rate": r3(sum(skips) / len(skips)) if skips else None,
+        "rewind": {"restarts": sum(s["restarts"] for s in rw), "songs": len(rw),
+                   "top": {"track_name": rw[0]["track_name"], "artist_name": rw[0]["artist_name"], "restarts": rw[0]["restarts"], "longest_run": rw[0]["longest_run"]} if rw else None},
         "prev": {k: prev[k] for k in ("ms", "streams", "artists", "night", "repeat", "per_day")},
         "base": life["base"], "known_from": known_from(),
     })
@@ -1125,6 +1130,133 @@ TIMELESS = {'api_play_months', 'api_day'}   # answers that don't depend on today
 
 def cached(fn):
     return lambda q: cached_value((fn.__name__, tuple(sorted(q.items()))), lambda: fn(q), fn.__name__ not in TIMELESS)
+
+
+# ── rewind: restarting a song again and again (works on any history), and replayed moments (Mac app only, recorded live) ──
+REWIND_CUT_MS = 60000   # a play shorter than this, followed by the same song again, is a restart
+
+
+def rewind_runs(rows):
+    """rows: (ts, ms, song, track_name, artist, track_id) in time order. A run is one song played 4+ times in a row where
+    at least 3 of the plays were cut short: you kept going back to hear the start again. Keep in step with rewindRuns() in static/local.js."""
+    runs, i, n = [], 0, len(rows)
+    while i < n:
+        j = i
+        while j + 1 < n and rows[j + 1][2] == rows[i][2]:
+            j += 1
+        group = rows[i:j + 1]
+        restarts = sum(1 for r in group[:-1] if r[1] < REWIND_CUT_MS)
+        if len(group) >= 4 and restarts >= 3:
+            runs.append({"song": rows[i][2], "track_name": rows[i][3], "artist_name": rows[i][4],
+                         "track_id": next((r[5] for r in group if r[5]), None), "restarts": restarts, "plays": len(group), "ts": group[-1][0]})
+        i = j + 1
+    return runs
+
+
+def rewind_songs(runs):
+    by = {}
+    for r in runs:
+        s = by.setdefault(r["song"], {"song": r["song"], "track_name": r["track_name"], "artist_name": r["artist_name"], "track_id": r["track_id"],
+                                      "restarts": 0, "runs": 0, "longest_run": 0, "last_ts": 0})
+        s["restarts"] += r["restarts"]
+        s["runs"] += 1
+        s["longest_run"] = max(s["longest_run"], r["restarts"])
+        s["last_ts"] = max(s["last_ts"], r["ts"])
+        s["track_id"] = s["track_id"] or r["track_id"]
+    return sorted(by.values(), key=lambda s: (-s["restarts"], s["song"]))
+
+
+def api_play_rewind(q):
+    f, t = resolve_range(q)
+    rows = [tuple(r) for r in db().execute(
+        "SELECT ts, ms_played, song, track_name, artist_name, track_id FROM plays WHERE ts>=? AND ts<? ORDER BY ts, id", (f, t))]
+    songs = rewind_songs(rewind_runs(rows))
+    top = [{k: v for k, v in s.items() if k != "song"} for s in songs[:10]]
+    return {"songs": attach_track_art(top), "total_songs": len(songs), "restarts": sum(s["restarts"] for s in songs)}
+
+
+# replayed moments: while playback is on, a background loop notes every time you jump back inside a song
+SEEK_TOLERANCE_MS = 3000
+
+
+def seek_between(last, cur):
+    """last/cur: playback samples {track_id, playing, progress_ms, duration_ms, fetched_at}. Returns (from_ms, to_ms) when you jumped
+    back inside the same song between the two samples, else None. A song starting over by itself (repeat one) isn't a jump."""
+    if not last or not cur or last.get("track_id") != cur.get("track_id") or not last.get("playing"):
+        return None
+    dt = cur["fetched_at"] - last["fetched_at"]
+    if dt <= 0 or dt > 20:
+        return None
+    expected = last["progress_ms"] + dt * 1000
+    if cur["progress_ms"] >= last["progress_ms"] - 1500 or cur["progress_ms"] >= expected - SEEK_TOLERANCE_MS:
+        return None
+    dur = last.get("duration_ms") or 0
+    if dur and last["progress_ms"] >= dur - 10000 and cur["progress_ms"] < 10000:
+        return None   # the song ended and started again
+    return int(min(expected, dur or expected) - dt * 500), int(cur["progress_ms"])   # it happened somewhere between the samples
+
+
+def best_moment(seeks, window_ms=6000):
+    """seeks: (from_ms, to_ms) pairs for one song. The place you jumped back to most, as (start_ms, end_ms, count), or None."""
+    pts = sorted(seeks, key=lambda s: s[1])
+    best, i = None, 0
+    while i < len(pts):
+        j = i
+        while j + 1 < len(pts) and pts[j + 1][1] - pts[i][1] <= window_ms:
+            j += 1
+        grp = pts[i:j + 1]
+        if best is None or len(grp) > best[2]:
+            to = sorted(s[1] for s in grp)[len(grp) // 2]
+            frm = sorted(s[0] for s in grp)[len(grp) // 2]
+            best = (to, max(frm, to + 5000), len(grp))
+        i = j + 1
+    return best
+
+
+def api_play_moments(q):
+    f, t = resolve_range(q) if q.get("range") else (0, int(time.time()) + 1)
+    rows = db().execute("SELECT track_id, song, from_ms, to_ms, ts FROM seeks WHERE ts>=? AND ts<?" + (" AND track_id=?" if q.get("track") else ""),
+                        (f, t) + ((q["track"],) if q.get("track") else ())).fetchall()
+    by = {}
+    for r in rows:
+        by.setdefault(r["track_id"], []).append((r["from_ms"], r["to_ms"]))
+    out = []
+    for tid, seeks in by.items():
+        m = best_moment(seeks)
+        if m and (m[2] >= 2 or q.get("track")):
+            info = db().execute("SELECT name, artist_name FROM tracks WHERE id=?", (tid,)).fetchone()
+            if info:
+                out.append({"track_id": tid, "track_name": info["name"], "artist_name": info["artist_name"], "start_ms": m[0], "end_ms": m[1], "count": m[2], "seeks": len(seeks)})
+    out.sort(key=lambda x: (-x["count"], x["track_name"]))
+    first = db().execute("SELECT MIN(ts) FROM seeks").fetchone()[0]
+    return {"supported": True, "since": first, "moments": attach_track_art(out[:10])}
+
+
+def watch_playback():
+    """Background: while something plays, look every ~4 seconds so jumps back inside a song can be recorded."""
+    last = None
+    while True:
+        wait = 30
+        try:
+            if sp.connected() and not DEMO:
+                cur = api_now({})
+                if cur.get("track_id") and cur.get("fetched_at"):
+                    if not last or cur["fetched_at"] != last["fetched_at"]:
+                        hit = seek_between(last, cur)
+                        if hit:
+                            with write_lock:
+                                c = db()
+                                c.execute("INSERT INTO seeks(ts, track_id, song, from_ms, to_ms) VALUES (?,?,?,?,?)",
+                                          (int(cur["fetched_at"]), cur["track_id"], song_key(cur["track_name"], cur["artist_name"].split(", ")[0]), hit[0], hit[1]))
+                                c.commit()
+                        last = cur
+                    wait = 4.3 if cur.get("playing") else 20
+                else:
+                    last = None
+        except Exception as e:
+            print("playback watcher:", e)
+            wait = 30
+        time.sleep(wait)
 
 
 def api_overview(q):
@@ -1970,14 +2102,14 @@ def demo_now():
 
 CACHE_ROUTES = ('/api/overview', '/api/top', '/api/timeline', '/api/clock', '/api/calendar', '/api/insights', '/api/years',
                 '/api/artist', '/api/track', '/api/day', '/api/play/eras', '/api/play/profile', '/api/play/wrap', '/api/play/releases',
-                '/api/play/onthisday', '/api/play/race', '/api/play/period', '/api/play/months')
+                '/api/play/onthisday', '/api/play/race', '/api/play/period', '/api/play/months', '/api/play/rewind', '/api/play/moments')
 ROUTES = {
     "/api/status": api_status, "/api/overview": api_overview, "/api/top": api_top, "/api/timeline": api_timeline,
     "/api/clock": api_clock, "/api/calendar": api_calendar, "/api/recent": api_recent, "/api/years": api_years,
     "/api/insights": api_insights, "/api/artist": api_artist, "/api/track": api_track, "/api/search": api_search,
     "/api/offline": lambda q: {"sessions": offline_sessions()},
     "/api/devsync": lambda q: {"background": bool(NODE), "on": bool((read_json(CONFIG_PATH, {}) or {}).get("sync_code")), "last": meta_get("devsync")},
-    "/api/day": api_day, "/api/play/race": api_play_race, "/api/play/period": api_play_period, "/api/play/months": api_play_months,
+    "/api/day": api_day, "/api/play/race": api_play_race, "/api/play/period": api_play_period, "/api/play/months": api_play_months, "/api/play/rewind": api_play_rewind, "/api/play/moments": api_play_moments,
     "/api/now": api_now, "/api/play/eras": api_play_eras, "/api/play/firsts": api_play_firsts,
     "/api/play/profile": api_play_profile, "/api/play/wrap": api_play_wrap, "/api/play/releases": api_play_releases,
     "/api/play/onthisday": api_play_onthisday,
@@ -2147,6 +2279,7 @@ def main():
     if DEMO:
         build_demo()
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=watch_playback, daemon=True).start()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print("encore %s→ http://%s:%d" % ("(demo) " if DEMO else "", HOST, PORT))
 

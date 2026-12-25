@@ -123,6 +123,8 @@
       if (span > 1 && f.peak_day) s += ` Biggest day: ${new Date(f.peak_day.date + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}, ${hrs(f.peak_day.ms)}.`;
       add("Sessions", s);
     }
+    const rw = f.rewind;
+    if (rw && rw.top && rw.restarts >= 3) add("Rewind", `You restarted "${rw.top.track_name}" by ${rw.top.artist_name} ${num(rw.top.restarts)} times${rw.top.longest_run >= 3 ? `, up to ${num(rw.top.longest_run)} in a row` : ""}${rw.songs > 1 ? `, and ${num(rw.songs - 1)} other ${rw.songs === 2 ? "song" : "songs"} too` : ""}.`);
     if (f.skip_rate != null) add("Skips", `You skipped ${pct(f.skip_rate)} of what came on.`);
     return { title: title(f, t, nm), tagline: tagline(f, t, nm), tags: t.slice(0, 4).map((x) => x.label), lines };
   }

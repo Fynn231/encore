@@ -4,18 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>encore</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23ff7a45'/><circle cx='16' cy='16' r='5' fill='%230b0b0f'/></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23c6f432'/><circle cx='16' cy='16' r='5' fill='%230b0b0f'/></svg>">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://api.spotify.com https://accounts.spotify.com https://open.spotify.com https://api.listenbrainz.org https://itunes.apple.com https://musicbrainz.org https://encore-sync.fynn231.workers.dev; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
-  <meta name="theme-color" content="#0a0a0d">
+  <meta name="theme-color" content="#07090d">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="encore">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon-180.png">
+  <script src="theme.js"></script>
   <link rel="stylesheet" href="app.css">
   <link rel="stylesheet" href="play.css">
+  <link rel="stylesheet" href="theme.css">
 </head>
 <body>
   <div class="ambient" id="ambient"></div>
@@ -30,6 +32,7 @@
       <button class="avatar" id="avatarBtn" aria-label="Menu"></button>
       <div class="menu" id="menu" hidden>
         <button data-act="about">About encore</button>
+        <div class="swatches" role="group" aria-label="Colour theme"><span>Theme</span></div>
         <button data-act="sync">Sync now</button>
         <button data-act="import">Import Spotify export…</button>
         <button data-act="install">Install as an app…</button>
@@ -48,10 +51,10 @@
       <div class="stats" id="stats"></div>
     </section>
 
-    <section class="card" id="offline"></section>
     <section class="fresh" id="fresh" hidden></section>
-    <section class="card" id="spTop" hidden></section>
     <section class="card vibe" id="vibe" hidden></section>
+    <section class="card" id="offline"></section>
+    <section class="card" id="spTop" hidden></section>
 
     <section class="card">
       <div class="card-head">
@@ -107,6 +110,8 @@
     </section>
 
     <section class="insights" id="insights"></section>
+
+    <section class="card" id="rewind" hidden></section>
 
     <section class="card">
       <div class="card-head"><div><h2>Recently played</h2><p class="sub">Updates live while encore is running</p></div></div>
