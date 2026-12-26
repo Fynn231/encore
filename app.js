@@ -508,8 +508,10 @@ async function loadOffline() {
   const el = $("#offline");
   if (offForm) return;   // don't redraw over something being typed
   const { sessions } = await api("/api/offline"), since = offStart();
-  el.innerHTML = `<div class="off-bar"><div><b>${since ? `Offline since ${at(since)}` : "Listening offline?"}</b>
-      <p class="sub">${since ? `<span id="offTimer">${hm(Date.now() / 1000 - since)}</span> so far. You can close encore; it keeps counting.` : "Spotify doesn't share offline plays live. Tap when you start and encore counts the time."}</p></div>
+  const back = since && S.now && S.now.playing && S.now.track_name;
+  el.innerHTML = `<div class="off-bar"><div><b>${back ? "Looks like you're back online" : since ? `Offline since ${at(since)}` : "Listening offline?"}</b>
+      <p class="sub">${back ? `Spotify sees you playing “${esc(S.now.track_name)}” right now. Tap “I'm back” to close the offline session (started ${esc(at(since))}).`
+        : since ? `<span id="offTimer">${hm(Date.now() / 1000 - since)}</span> so far. You can close encore; it keeps counting. Spotify reporting a live play again ends it for you.` : "Spotify doesn't share offline plays live. Tap when you start and encore counts the time."}</p></div>
     <div class="off-btns">${since ? `<button class="btn" data-off="cancel">Cancel</button><button class="btn primary" data-off="back">I'm back</button>`
       : `<button class="btn" data-off="past">Add a past session</button><button class="btn primary" data-off="go">Going offline</button>`}</div></div>
     ${sessions.length ? `<details class="off-list"><summary>${sessions.length} offline session${sessions.length > 1 ? "s" : ""}</summary>${sessions.slice().reverse().map((s) => `
@@ -521,11 +523,24 @@ function showOffForm(start, end, live) {
     <p class="sub">Songs stay unknown until your Spotify export arrives. Until then, only the time counts.</p>
     <div class="off-form"><label>Started<input type="datetime-local" id="offS" value="${forInput(start)}"></label>
       <label>Stopped<input type="datetime-local" id="offE" value="${forInput(end)}"></label>
-      <label>Minutes actually listening<input type="number" inputmode="numeric" min="1" id="offM" value="${Math.max(1, Math.round((end - start) / 60))}"></label></div>
+      <label>Minutes actually listening<input type="number" inputmode="numeric" min="1" id="offM" value="${Math.max(1, Math.round((end - start) / 60))}"></label>
+      <label>How much of that was music?<select id="offShare"><option value="1">All of it</option><option value=".75">About ¾</option><option value=".5">About half</option><option value=".25">About ¼</option></select></label></div>
+    <p class="sub" id="offKnown"></p>
     <div class="err" id="offErr"></div>
     <div class="off-btns"><button class="btn" data-off="close">${live ? "Not yet" : "Cancel"}</button><button class="btn primary" data-off="save">Save</button></div>`;
-  const span = () => { const m = Math.round((new Date($("#offE").value) - new Date($("#offS").value)) / 60000); if (m > 0) $("#offM").value = m; };
-  $("#offS").onchange = span; $("#offE").onchange = span;
+  const secs = () => (new Date($("#offE").value) - new Date($("#offS").value)) / 1000;
+  const span = () => { const m = Math.round(secs() * +$("#offShare").value / 60); if (m > 0) $("#offM").value = m; known(); };
+  // plays encore already has inside the window are subtracted by the server, so say so instead of letting people wonder
+  const known = async () => {
+    const f = Math.floor(new Date($("#offS").value) / 1000), t = Math.floor(new Date($("#offE").value) / 1000);
+    try {
+      const { items } = await api("/api/recent?limit=200"), got = items.filter((p) => p.ts > f && p.ts <= t);
+      const el = $("#offKnown"); if (!el) return;
+      const ms = got.reduce((n, p) => n + (p.ms_played || 0), 0);
+      el.textContent = got.length ? `encore already saw ${got.length} play${got.length > 1 ? "s" : ""} in this window (${hm(ms / 1000)}). That's counted once, so only the rest is added.` : "";
+    } catch {}
+  };
+  $("#offS").onchange = span; $("#offE").onchange = span; $("#offShare").onchange = span; known();
 }
 $("#offline").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-off]");
@@ -590,6 +605,7 @@ async function pollNow() {
     // Spotify's position was read some time ago (cache age) and the reply took time to arrive: add both so the bar matches the music
     if (n && n.playing) n.progress_ms += (n.age_ms || 0) + (performance.now() - t0) / 2;
     S.now = n; S.nowAt = performance.now(); renderNow();
+    if (offStart() && !offForm && !!(n && n.playing) !== S.offBack) { S.offBack = !!(n && n.playing); loadOffline(); }   // live play again: offer to close the offline session
   } catch {}
 }
 
