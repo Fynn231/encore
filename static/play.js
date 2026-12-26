@@ -810,8 +810,9 @@ async function renderSingle(opts = {}) {
 }
 
 function epTitle(w) {
-  const t = w.a_side.track_name, a = w.top_artists[0].artist_name;
-  const opts = [`“${trunc(t, 22)}” EP`, `${trunc(a, 20)} Week`, `Seven Days of ${trunc(a, 18)}`, `The ${dayName(w.days.reduce((x, y) => (y.ms > x.ms ? y : x)).d)} Sessions`];
+  // only a record with several different songs played can name the EP; one song carrying it doesn't
+  const c = w.centerpiece, a = w.top_artists[0].artist_name;
+  const opts = [...(c ? [`“${trunc(c.album_name, 22)}” EP`, `“${trunc(c.album_name, 22)}” EP`] : []), `${trunc(a, 20)} Week`, `Seven Days of ${trunc(a, 18)}`, `The ${dayName(w.days.reduce((x, y) => (y.ms > x.ms ? y : x)).d)} Sessions`];
   return opts[Math.floor(rng("ep" + w.date)() * opts.length)];
 }
 async function renderEP(opts = {}) {
@@ -823,7 +824,7 @@ async function renderEP(opts = {}) {
     bindNav(STAGE()); return;
   }
   const seed = "week" + w.date, title = epTitle(w), vs = pctVs(w.ms, w.prev.ms), head = w.top_artists[0];
-  const cover = coverSVG(seed, { title, subtitle: "EP · " + w.label.replace("Week of ", ""), imgs: w.top_tracks.map(big) });
+  const cover = coverSVG(seed, { title, subtitle: "EP · " + w.label.replace("Week of ", ""), imgs: (w.centerpiece ? [w.centerpiece, ...w.top_tracks] : w.top_tracks).map(big) });
   const back = backSVG({ label: w.label, title, tracks: w.top_tracks.slice(0, 5), artists: w.top_artists, hours: w.ms / 3.6e6, user: userName() });
   downloads.epf = [cover, 1200, 1200, `encore-ep-${w.date}-front.png`];
   downloads.epb = [back, 1200, 1200, `encore-ep-${w.date}-back.png`];
@@ -831,8 +832,8 @@ async function renderEP(opts = {}) {
   const week = Array.from({ length: 7 }, (_, i) => { const d = new Date(start); d.setDate(d.getDate() + i); const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; return { k, ms: (w.days.find((x) => x.d === k) || {}).ms || 0 }; });
   const mx = Math.max(1, ...week.map((x) => x.ms)), bestDay = week.reduce((x, y) => (y.ms > x.ms ? y : x));
   const scenes = [
-    { sound: "reveal", seed, html: `<div class="cover-reveal"><div class="sl">${vinylHTML(w.a_side.image_lg || w.a_side.image, seed, "spin")}${cover}</div>
-      <div><div class="p-kicker">This week's EP · ${esc(w.label)}</div><h2 class="big">${esc(title)}</h2><div class="say">Five tracks, pressed from ${fmt(w.plays)} streams.</div></div></div>` },
+    { sound: "reveal", seed, html: `<div class="cover-reveal"><div class="sl">${vinylHTML((w.centerpiece || w.a_side).image_lg || (w.centerpiece || w.a_side).image, seed, "spin")}${cover}</div>
+      <div><div class="p-kicker">This week's EP · ${esc(w.label)}</div><h2 class="big">${esc(title)}</h2><div class="say">${w.centerpiece ? `Built around <b>${esc(w.centerpiece.album_name)}</b>: ${w.centerpiece.songs} of its songs on repeat. ` : ""}Five tracks, pressed from ${fmt(w.plays)} streams.</div></div></div>` },
     { html: `<div class="p-kicker">Runtime</div><div class="counter"><span id="cnt">0</span><small>minutes</small></div>
       <div class="say" style="margin-top:12px">${vs != null ? `${vs >= 0 ? `<b>${vs}% more</b>` : `<b>${-vs}% less</b>`} than last week. ` : ""}Your heaviest day was <b>${dayName(bestDay.k)}</b> with ${fmtMin(bestDay.ms)} minutes.</div>
       <div class="weekbars">${week.map((d, i) => `<div><i style="height:${Math.max(3, (d.ms / mx) * 100)}%" class="${d === bestDay ? "best" : ""}"></i><span>${DAY[i]}</span></div>`).join("")}</div>`,
