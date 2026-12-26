@@ -593,6 +593,23 @@ const Local = (() => {
   const periodLabel = (kind, f) => kind === "week" ? "Week of " + f.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
     : kind === "month" ? f.toLocaleDateString("en-US", { month: "long", year: "numeric" }) : f.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
   const parseDay = (s) => (s ? new Date(s + "T00:00:00") : (() => { const x = new Date(); x.setHours(0, 0, 0, 0); return x; })());
+  /* the album a week or month really leaned on: needs several different songs from it, so one song can't carry a record (see centerpiece in server.py) */
+  const CENTER_MIN = { week: 3, month: 4 };
+  function centerpiece(tracks, min) {
+    const groups = new Map();
+    for (const x of tracks) {
+      if (!(x.plays > 0) || !x.album_name) continue;
+      const k = x.album_name + "\u0000" + x.artist_name;
+      let g = groups.get(k); if (!g) groups.set(k, g = { album_name: x.album_name, artist_name: x.artist_name, songs: 0, plays: 0, lead: null });
+      g.songs++; g.plays += x.plays; if (!g.lead || x.plays > g.lead.plays || (x.plays === g.lead.plays && x.track_name < g.lead.track_name)) g.lead = x;
+    }
+    const rank = (g) => [g.songs, g.plays, g.album_name, g.artist_name];   // most songs, then most streams, then name so ties settle the same way everywhere
+    const beats = (a, b) => { const x = rank(a), y = rank(b); for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+    let best = null;
+    for (const g of groups.values()) if (g.songs >= min && (!best || beats(g, best))) best = g;
+    return best ? { album_name: best.album_name, artist_name: best.artist_name, songs: best.songs, plays: best.plays, track_id: best.lead.track_id, track_name: best.lead.track_name } : null;
+  }
+  const noInternals = (x) => { if (!x) return x; const { song, first_ts, last_ts, tracks, ...r } = x; return r; };   // the Mac's wrap doesn't carry these
   R["play/wrap"] = (q) => {
     const kind = q.kind || "day", [F, T, PF] = period(kind, parseDay(q.date));
     const f = F / 1000, t = T / 1000, pf = PF / 1000, rows = slice(f, t), pr = slice(pf, f);
@@ -615,10 +632,12 @@ const Local = (() => {
       hours[p.h] += p.ms; days.set(p.d, (days.get(p.d) || 0) + p.ms);
     }
     trackArt(top.slice(0, 6)); if (bSide) trackArt([bSide]); artistArt(tart.slice(0, 5));
+    const center = CENTER_MIN[kind] ? centerpiece(top, CENTER_MIN[kind]) : null;
+    if (center) trackArt([center]);
     const fp = rows[0], lp = rows[rows.length - 1];
     return Object.assign(out, {
       ms: rows.reduce((s, p) => s + p.ms, 0), plays: rows.reduce((s, p) => s + p.st, 0), tracks: new Set(rows.map((p) => p.k)).size, artists: new Set(rows.map((p) => p.a)).size,
-      top_tracks: top.slice(0, 6), top_artists: tart.slice(0, 5), a_side: top[0], b_side: bSide, b_side_new: !!fresh[0] && bSide === fresh[0],
+      top_tracks: top.slice(0, 6).map(noInternals), top_artists: tart.slice(0, 5).map(noInternals), a_side: noInternals(top[0]), b_side: noInternals(bSide), b_side_new: !!fresh[0] && bSide === fresh[0], centerpiece: center,
       new_tracks: [...firstTrack.values()].filter(isNew).length, new_artists: newArtists.slice(0, 6), new_artist_count: newArtists.length,
       peak_hour: hours.indexOf(Math.max(...hours)), hours, days: [...days].sort().map(([d, ms]) => ({ d, ms })),
       session: { secs: Math.round(best[0]), start: best[1] ? Math.round(best[1]) : null },
@@ -630,9 +649,10 @@ const Local = (() => {
       const g = group(slice(since, n + 1), keyFn, (p) => ({ k: keyFn(p), ms: 0, plays: 0 }), (x, p) => { x.ms += p.ms; x.plays += p.st; })
         .sort((a, b) => (a.k < b.k ? 1 : -1)).slice(0, limit);
       return g.map((x) => {
-        const [F, T] = period(kind, parseDay(x.k)), top = topTracks(slice(F / 1000, T / 1000)).sort(byPlays)[0];
-        return { date: x.k, label: periodLabel(kind, F), ms: x.ms, plays: x.plays, from: F / 1000, to: T / 1000,
-          top: top ? trackArt([{ track_id: top.track_id, track_name: top.track_name, artist_name: top.artist_name }])[0] : null };
+        const [F, T] = period(kind, parseDay(x.k)), all = topTracks(slice(F / 1000, T / 1000)).sort(byPlays), top = all[0];
+        const center = CENTER_MIN[kind] ? centerpiece(all, CENTER_MIN[kind]) : null, pick = center || top;
+        return { date: x.k, label: periodLabel(kind, F), ms: x.ms, plays: x.plays, from: F / 1000, to: T / 1000, album: center ? center.album_name : null,
+          top: pick ? trackArt([{ track_id: pick.track_id, track_name: pick.track_name, artist_name: pick.artist_name }])[0] : null };
       });
     };
     const today = new Date(), md = dstr(today).slice(5);
