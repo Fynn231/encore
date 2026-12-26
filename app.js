@@ -472,9 +472,9 @@ async function loadFresh() {
       <div style="min-width:0"><div class="fk">${kicker}</div><div class="t1">${esc(title)}</div><div class="t2">${esc(sub)}</div></div><span class="go">▶</span></button>`;
     el.innerHTML = `<div class="fresh-head"><h2>Fresh pressings</h2><span class="sub">New records from your listening, every day</span></div><div class="fresh-row">
       ${tile(`data-fresh="single" data-date="${d0.date}"`, d0.date === r.today ? "Today's single" : "Latest single", (d0.top || {}).track_name || d0.label, `${d0.label} · ${fmtMin(d0.ms)} min`, (d0.top || {}).image, (d0.top || {}).track_name || "single")}
-      ${w0 ? tile(`data-fresh="ep" data-date="${w0.date}"`, "This week's EP", w0.label, `${fmtMin(w0.ms)} min so far`, (w0.top || {}).image, w0.label) : ""}
+      ${w0 ? tile(`data-fresh="ep" data-date="${w0.date}"`, "This week's EP", w0.label, `${w0.album ? "Built around " + w0.album + " · " : ""}${fmtMin(w0.ms)} min so far`, (w0.top || {}).image, w0.label) : ""}
       ${r.on_this_day_years.length ? tile(`data-fresh="otd"`, "On this day", `${r.on_this_day_years.length} year${r.on_this_day_years.length > 1 ? "s" : ""} of ${new Date().toLocaleDateString(undefined, { month: "long", day: "numeric" })}`, `What you played in ${r.on_this_day_years.slice(0, 2).join(" & ")}`, null, "On this day")
-        : m1 ? tile(`data-fresh="lp" data-from="${m1.from}" data-to="${m1.to}" data-label="${esc(m1.label)}"`, "Monthly LP", m1.label, `${fmtMin(m1.ms)} min`, (m1.top || {}).image, m1.label) : ""}
+        : m1 ? tile(`data-fresh="lp" data-from="${m1.from}" data-to="${m1.to}" data-label="${esc(m1.label)}"`, "Monthly LP", m1.label, `${m1.album ? "Built around " + m1.album + " · " : ""}${fmtMin(m1.ms)} min`, (m1.top || {}).image, m1.label) : ""}
     </div>`;
     el.hidden = false;
   } catch { $("#fresh").hidden = true; }
