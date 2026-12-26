@@ -117,7 +117,7 @@ main { position: relative; z-index: 1; max-width: 1320px; margin: 0 auto; paddin
 .off-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 .off-form { display: flex; gap: 12px; flex-wrap: wrap; margin: 14px 0; }
 .off-form label { display: grid; gap: 5px; font-size: 12.5px; color: var(--muted); flex: 1 1 190px; min-width: 0; }
-.off-form input { width: 100%; min-width: 0; background: var(--bg); border: 1px solid var(--line-2); border-radius: 10px; padding: 9px 12px; color: var(--text); font: 16px var(--font); }
+.off-form input, .off-form select { width: 100%; min-width: 0; background: var(--bg); border: 1px solid var(--line-2); border-radius: 10px; padding: 9px 12px; color: var(--text); font: 16px var(--font); }
 #offline .err:not(:empty) { margin: 0 0 12px; }
 .off-list { margin-top: 12px; font-size: 13px; color: var(--muted); }
 .off-list summary { cursor: pointer; }
