@@ -1822,6 +1822,26 @@ def _period_label(kind, f):
     return f.strftime("%A, %B %-d")
 
 
+def centerpiece(tracks, min_songs):
+    """The album (or EP) a week or month really leaned on: at least min_songs different songs from it were streamed, so one
+    song carrying a whole record doesn't count. Returns its name plus its most-played song (for the cover), or None."""
+    groups = {}
+    for x in tracks:
+        if x["plays"] > 0 and x.get("album_name"):
+            g = groups.setdefault((x["album_name"], x["artist_name"]), {"album_name": x["album_name"], "artist_name": x["artist_name"], "songs": 0, "plays": 0, "lead": None})
+            g["songs"] += 1; g["plays"] += x["plays"]
+            if g["lead"] is None or (x["plays"], g["lead"]["track_name"]) > (g["lead"]["plays"], x["track_name"]):
+                g["lead"] = x
+    best = max((g for g in groups.values() if g["songs"] >= min_songs), key=lambda g: (g["songs"], g["plays"], g["album_name"], g["artist_name"]), default=None)
+    if not best:
+        return None
+    lead = best.pop("lead")
+    return {**best, "track_id": lead["track_id"], "track_name": lead["track_name"]}
+
+
+CENTER_MIN = {"week": 3, "month": 4}
+
+
 def api_play_wrap(q):
     kind = q.get("kind", "day")
     d = date.fromisoformat(q["date"]) if q.get("date") else date.today()
@@ -1869,11 +1889,14 @@ def api_play_wrap(q):
     if b_side:
         attach_track_art([b_side])
     attach_artist_art(tart[:5])
+    center = centerpiece(top, CENTER_MIN[kind]) if kind in CENTER_MIN else None
+    if center:
+        attach_track_art([center])
     first, last = rows[0], rows[-1]
     out.update({
         "ms": sum(r["ms_played"] for r in rows), "plays": sum(r["ms_played"] >= STREAM_MS for r in rows),
         "tracks": len(tracks), "artists": len(artists), "top_tracks": top[:6], "top_artists": tart[:5],
-        "a_side": top[0], "b_side": b_side, "b_side_new": bool(fresh) and b_side is fresh[0],
+        "a_side": top[0], "b_side": b_side, "b_side_new": bool(fresh) and b_side is fresh[0], "centerpiece": center,
         "new_tracks": len(new_keys), "new_artists": new_artists[:6], "new_artist_count": len(new_artists),
         "peak_hour": hours.index(max(hours)), "hours": hours,
         "days": [{"d": k, "ms": v} for k, v in sorted(days.items())],
@@ -1893,13 +1916,20 @@ def api_play_releases(q):
             GROUP BY song ORDER BY SUM(ms_played>={STREAM_MS}) DESC, SUM(ms_played) DESC LIMIT 1""", (f, t)).fetchone()
         return dict(r) if r else None
 
+    def center_of(kind, f, t):
+        rows = [dict(r) for r in c.execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name, MAX(album_name) album_name,
+            SUM(ms_played>={STREAM_MS}) plays FROM plays WHERE ts>=? AND ts<? GROUP BY song""", (f, t))]
+        return centerpiece(rows, CENTER_MIN[kind]) if kind in CENTER_MIN else None
+
     def collect(kind, expr, since, limit):
         out = []
         for r in c.execute(f"""SELECT {expr} k, SUM(ms_played) ms, SUM(ms_played>={STREAM_MS}) plays FROM plays
             WHERE ts>=? GROUP BY k ORDER BY k DESC LIMIT ?""", (since, limit)):
             F, T, _ = _period(kind, date.fromisoformat(r["k"]))
+            f, t = int(F.timestamp()), int(T.timestamp())
+            center = center_of(kind, f, t)
             out.append({"date": r["k"], "label": _period_label(kind, F), "ms": r["ms"], "plays": r["plays"],
-                        "from": int(F.timestamp()), "to": int(T.timestamp()), "top": top_of(int(F.timestamp()), int(T.timestamp()))})
+                        "from": f, "to": t, "top": ({k: center[k] for k in ("track_id", "track_name", "artist_name")} if center else top_of(f, t)), "album": center["album_name"] if center else None})
         return out
 
     days = collect("day", bucket_expr("day"), now - 40 * 86400, 21)
