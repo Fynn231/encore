@@ -44,7 +44,7 @@ async function api(path, opts) {
 
 /* ── state ── */
 const S = {
-  range: localStorage.getItem("range") || "4w",
+  range: (() => { const r = localStorage.getItem("range") || "4w", m = r.match(/^year:(\d+)$/); return m && !wrapOpen(+m[1]) ? "4w" : r; })(),
   sort: { artists: "plays", tracks: "plays" },
   expanded: { artists: false, tracks: false },
   metric: "ms",
@@ -224,14 +224,17 @@ function areaChart(el, series, { metric = "ms", id = "g", onPick = null } = {}) 
 const ramp = (f) => `color-mix(in oklab, var(--accent) ${Math.round(8 + Math.pow(f, 0.75) * 92)}%, var(--surface-2))`;
 
 /* ── renderers ── */
-// Wrapped comes out in early December, so before December the latest one is last year's
-const wrappedYear = () => { const d = new Date(); return d.getMonth() === 11 ? d.getFullYear() : d.getFullYear() - 1; };
+// encore's yearly wrap opens on Dec 31 and covers the whole year. Before that a year only has its day, week and
+// month wraps, so the current year's wrap (and its year button) stays closed until then.
+function wrapOpen(y) { const n = new Date(), cy = n.getFullYear(); return y < cy || (y === cy && n.getMonth() === 11 && n.getDate() === 31); }
+const wrappedYear = () => { const cy = new Date().getFullYear(); return wrapOpen(cy) ? cy : cy - 1; };
 const wrappedRange = () => "wrapped:" + wrappedYear();
+const daysToWrap = () => { const n = new Date(); return Math.max(0, Math.round((new Date(n.getFullYear(), 11, 31) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5)); };
 function renderRanges(years) {
   const fixed = [["24h", "24h"], ["7d", "7 days"], ["4w", "4 weeks"], ["6m", "6 months"], ["1y", "Year"], ["all", "Lifetime"], [wrappedRange(), "Wrapped " + wrappedYear()]];
   const el = $("#ranges");
-  el.innerHTML = fixed.map(([v, l]) => `<button data-v="${v}"${v.startsWith("wrapped:") ? ` class="wrapped-btn" title="Jan 1 to Nov 15, ${wrappedYear()}: roughly the stretch Spotify Wrapped covers (its exact cutoff varies)"` : ""}>${l}</button>`).join("") +
-    (years.length ? `<span class="sep"></span>` + years.slice().reverse().map((y) => `<button data-v="year:${y.year}">${y.year}</button>`).join("") : "");
+  el.innerHTML = fixed.map(([v, l]) => `<button data-v="${v}"${v.startsWith("wrapped:") ? ` class="wrapped-btn" title="Jan 1 to Dec 31, ${wrappedYear()}: your whole year, wrapped"` : ""}>${l}</button>`).join("") +
+    (years.some((y) => wrapOpen(y.year)) ? `<span class="sep"></span>` + years.filter((y) => wrapOpen(y.year)).reverse().map((y) => `<button data-v="year:${y.year}">${y.year}</button>`).join("") : "");
   $$("button", el).forEach((b) => b.classList.toggle("on", b.dataset.v === S.range));
 }
 

@@ -880,7 +880,7 @@ def resolve_range(q):
         return int(q["from"]), int(q["to"])
     if r.startswith("wrapped:"):
         y = int(r[8:])
-        return int(datetime(y, 1, 1).timestamp()), min(int(datetime(y, 11, 16).timestamp()), now + 1)
+        return int(datetime(y, 1, 1).timestamp()), min(int(datetime(y + 1, 1, 1).timestamp()), now + 1)
     if r.startswith("year:"):
         y = int(r[5:])
         return int(datetime(y, 1, 1).timestamp()), min(int(datetime(y + 1, 1, 1).timestamp()), now + 1)
