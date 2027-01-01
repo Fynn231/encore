@@ -396,3 +396,5 @@ button.spell { cursor: pointer; } button.spell:disabled { cursor: default; }
 .tv-opt.right { background: rgba(90, 220, 140, .25); border-color: #5adc8c; } .tv-opt.wrong { background: rgba(255, 90, 90, .22); border-color: #ff6a6a; } .tv-opt.dim { opacity: .4; }
 .tv-say { font-size: 16px; margin: 0 0 10px; } .tv-log { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 18px auto 24px; max-width: 620px; } .tv-log span { padding: 6px 12px; border-radius: 99px; font-size: 13px; background: rgba(var(--cream-rgb), .07); } .tv-log .ok { color: #7dffb0; } .tv-log .no { color: #ff8f8f; }
 @media (max-width: 560px) { .tv-card { grid-template-columns: 1fr; } .tv-pic { width: 100%; max-width: 240px; margin: 0 auto; } .tv-opts { grid-template-columns: 1fr; } }
+.bt-room { max-width: 520px; margin: 0 auto 20px; padding: 12px 14px; border-radius: 12px; background: rgba(0, 0, 0, .35); border: 1px dashed rgba(var(--cream-rgb), .3); font: 13px ui-monospace, Menlo, monospace; word-break: break-all; color: rgba(var(--cream-rgb), .8); }
+.bt-note { display: block; margin-top: 6px; font-size: 12.5px; opacity: .75; }
