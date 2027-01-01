@@ -111,11 +111,52 @@
     ctx = cv.getContext("2d"); size(); run();
     addEventListener("pointermove", onMove, { passive: true }); addEventListener("pointerdown", onDown, { passive: true }); document.addEventListener("pointerleave", onLeave);
   }
+  // Snow settled on the cards: each gets its own lumpy drift (seeded, so it's the same every visit) with a shaded underside, a bright
+  // crest and a soft shadow, thickest in the middle and thinning to nothing at the ends, like real snow on a ledge.
+  const rng = (a) => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  function driftSVG(seed) {
+    const r = rng(seed * 7919 + 13), W = 400, Hh = 26, top = (amp, ph, f) => {
+      const pts = [];
+      for (let x = 0; x <= W; x += 10) {
+        const u = x / W, env = Math.pow(Math.sin(Math.PI * u), .75);
+        const lump = Math.sin(u * 7 * f + ph) * .3 + Math.sin(u * 17 * f + ph * 2) * .16 + Math.sin(u * 3 * f + ph * .5) * .3;
+        pts.push([x, Hh - 2 - env * amp * (.68 + lump)]);
+      }
+      return pts;
+    };
+    const path = (pts) => "M0," + Hh + " L" + pts.map(([x, y]) => x.toFixed(0) + "," + Math.max(1, y).toFixed(1)).join(" L") + " L" + W + "," + Hh + " Z";
+    const back = top(19, r() * 6, 1.1), front = top(14, r() * 6, 1.6), crest = front.map(([x, y]) => x.toFixed(0) + "," + Math.max(1, y).toFixed(1)).join(" ");
+    const id = "d" + seed;
+    return `<svg class="drift" viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none" aria-hidden="true"><defs>
+      <linearGradient id="${id}a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#e9f1fb"/><stop offset="1" stop-color="#bfd3ea"/></linearGradient>
+      <linearGradient id="${id}b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#dbe8f6"/><stop offset="1" stop-color="#a9c0de"/></linearGradient></defs>
+      <path d="${path(back)}" fill="url(#${id}b)"/><path d="${path(front)}" fill="url(#${id}a)"/>
+      <polyline points="${crest}" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round" opacity=".9" vector-effect="non-scaling-stroke"/></svg>`;
+  }
+  let watchers = [];
+  function drifts(on) {
+    watchers.forEach((w) => w.disconnect()); watchers = [];
+    document.querySelectorAll(".drift").forEach((d) => d.remove());
+    if (!on) return;
+    document.querySelectorAll("main .card, #now").forEach((el, i) => {
+      const r = rng(i * 131 + 5), inset = r() < .3;   // now and then a drift that wraps a corner instead of sitting mid-ledge
+      const html = driftSVG(i + 1), w = 34 + Math.floor(r() * 46), side = r() < .5 ? "left" : "right", off = inset ? "-2px" : 10 + Math.floor(r() * 22) + "%";
+      const put = () => {
+        if (el.querySelector(":scope > .drift")) return;
+        el.insertAdjacentHTML("afterbegin", html);
+        const d = el.firstElementChild; d.style.width = w + "%"; d.style[side] = off;
+      };
+      put();
+      // most cards redraw their contents as data arrives, which would wipe the snow: put it back
+      const mo = new MutationObserver(put); mo.observe(el, { childList: true }); watchers.push(mo);
+    });
+  }
   const label = () => { const c = choice(); return c === "off" ? "Season: off" : c === "auto" ? `Season: auto (${byDate()})` : `Season: ${c}`; };
   function apply() {
     const s = current();
     for (const x of SEASONS) document.body.classList.toggle("season-" + x, s === x);
-    document.body.classList.toggle("snowy", s === "winter");   // drifts on the cards
+    document.body.classList.toggle("snowy", s === "winter");
+    drifts(s === "winter");
     s ? start(s) : stop();
     const b = document.querySelector('#menu [data-act="season"]'); if (b) b.textContent = label();
   }
