@@ -77,16 +77,18 @@ function openIconPicker() {
     el.innerHTML = `<div class="palette-box sync-box"><h2>App icon</h2>
       <p class="sub">Pick a look. It follows your theme, so changing the theme recolours it. The icon on this page and the one your browser uses for "Add to Home Screen" change right away.</p>
       <div class="icon-grid">${EncoreTheme.icons.map(([id, name]) => `<button class="icon-opt${id === cur ? " on" : ""}" data-icon="${id}" aria-pressed="${id === cur}"><img alt="" src="${EncoreTheme.iconURL(id, th, 128)}"><span>${name}</span></button>`).join("")}</div>
+      ${MODE === "server" ? `<div class="shape-row"><span class="sub">Mac app shape</span><button class="btn${EncoreTheme.getShape() === "disc" ? " primary" : ""}" data-shape="disc">Round disc</button><button class="btn${EncoreTheme.getShape() === "tile" ? " primary" : ""}" data-shape="tile">Rounded tile</button></div>` : ""}
       <div class="off-btns"><button class="btn primary" data-i="save">Save icon (PNG)</button>${MODE === "server" ? `<button class="btn" data-i="mac">Use on my Mac app</button>` : ""}<button class="btn" data-i="close">Done</button></div>
       <p class="sub" id="iconNote">${MODE === "server" ? "Your Mac app's icon changes in Finder straight away; the Dock may need a moment or a relaunch." : "Apps you've already installed keep the icon they had. Reinstall, or set the saved PNG as the icon yourself (on a Mac: Get Info, then paste it onto the icon at the top)."}</p></div>`;
     el.hidden = false;
     el.querySelectorAll("[data-icon]").forEach((b) => (b.onclick = () => { EncoreTheme.setIcon(b.dataset.icon); paint(); }));
+    el.querySelectorAll("[data-shape]").forEach((b) => (b.onclick = () => { EncoreTheme.setShape(b.dataset.shape); paint(); }));
     el.querySelector("[data-i=save]").onclick = () => EncoreTheme.download();
     el.querySelector("[data-i=close]").onclick = () => (el.hidden = true);
     const mac = el.querySelector("[data-i=mac]");
     if (mac) mac.onclick = async () => {
       mac.disabled = true;
-      try { await api("/api/icon/mac", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ png: EncoreTheme.iconURL(EncoreTheme.getIcon(), EncoreTheme.get(), 1024) }) }); toast("Mac app icon updated."); }
+      try { await api("/api/icon/mac", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ png: EncoreTheme.macIcon() }) }); toast("Mac app icon updated."); }
       catch (e) { $("#iconNote").textContent = e.message; EncoreTheme.download(); }   // fall back to a saved PNG you can paste in Get Info
       mac.disabled = false;
     };
@@ -325,20 +327,48 @@ function moveBadge(i, prev) {
   return d > 0 ? `<span class="move up">▲${d}</span>` : d < 0 ? `<span class="move down">▼${-d}</span>` : "";
 }
 
+/* ── live rankings: rows slide to their new place when plays land, and whatever is playing right now is marked ── */
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+function animateList(el, tag, render) {
+  const keep = el.dataset.tag === tag && !calm();   // only refreshes of the same view animate, not a new range or sort
+  const before = new Map();
+  if (keep) el.querySelectorAll("[data-k]").forEach((n, i) => before.set(n.dataset.k, { top: n.getBoundingClientRect().top, rank: i, m: (n.querySelector(".m1") || {}).textContent }));
+  render(); el.dataset.tag = tag;
+  if (keep && before.size) el.querySelectorAll("[data-k]").forEach((n, i) => {
+    const o = before.get(n.dataset.k);
+    if (!o) { n.classList.add("rk-new"); setTimeout(() => n.classList.remove("rk-new"), 2600); return; }
+    const d = o.top - n.getBoundingClientRect().top, moved = o.rank - i, m = n.querySelector(".m1");
+    if (Math.abs(d) > 2) n.animate([{ transform: `translateY(${d}px)` }, { transform: "none" }], { duration: 700, easing: "cubic-bezier(.2,.8,.2,1)" });
+    if (moved && n.querySelector(".t1")) { const b = document.createElement("span"); b.className = "mvlive " + (moved > 0 ? "up" : "down"); b.textContent = (moved > 0 ? "▲" : "▼") + Math.abs(moved); n.querySelector(".t1").appendChild(b); setTimeout(() => b.remove(), 3500); }
+    if (m && o.m !== m.textContent) { n.classList.add("rk-bump"); setTimeout(() => n.classList.remove("rk-bump"), 1800); }
+  });
+  markLive();
+}
+function markLive() {
+  document.querySelectorAll(".live-row").forEach((x) => x.classList.remove("live-row"));
+  const n = S.now;
+  if (!n || !n.playing || !n.track_name) return;
+  const a = "a:" + (n.artist_name || "").split(", ")[0], t = `t:${n.track_name}|${n.artist_name}`;
+  document.querySelectorAll("#topArtists [data-k], #topTracks [data-k]").forEach((x) => { if (x.dataset.k === a || x.dataset.k === t) x.classList.add("live-row"); });
+}
+
 function renderTopArtists(items) {
   const el = $("#topArtists");
   if (!items.length) return (el.innerHTML = `<div class="empty">No listening in this range.</div>`);
+  animateList(el, `${S.range}|${S.sort.artists}|${S.expanded.artists}`, () => drawTopArtists(el, items));
+}
+function drawTopArtists(el, items) {
   const max = items[0][S.sort.artists];
   const [a0, ...rest] = items;
   const shown = S.expanded.artists ? rest : rest.slice(0, 9);
   el.innerHTML = `
-    <div class="spot" data-artist-open="${esc(a0.artist_name)}">
+    <div class="spot" data-k="a:${esc(a0.artist_name)}" data-artist-open="${esc(a0.artist_name)}">
       <div class="spot-bg" style="${a0.image ? `background-image:url('${esc(a0.image)}')` : `background:${placeholderBg(a0.artist_name)}`}"></div>
       <div class="rank-big">1</div>
       <div><h3>${esc(a0.artist_name)}</h3><p>${fmt(a0.plays)} streams · ${fmtMin(a0.ms)} min · ${fmt(a0.tracks)} tracks${a0.genres && a0.genres.length ? " · " + esc(a0.genres.slice(0, 2).join(", ")) : ""}</p></div>
     </div>
     ${shown.map((a, j) => `
-      <div class="row" data-artist-open="${esc(a.artist_name)}">
+      <div class="row" data-k="a:${esc(a.artist_name)}" data-artist-open="${esc(a.artist_name)}">
         <div class="rank">${j + 2}</div>${art(a.image, a.artist_name, "round")}
         <div style="min-width:0"><div class="t1">${esc(a.artist_name)}${moveBadge(j + 1, a.prev_rank)}</div>
           <div class="share"><i style="width:${(a[S.sort.artists] / max) * 100}%"></i></div></div>
@@ -349,10 +379,13 @@ function renderTopArtists(items) {
 function renderTopTracks(items) {
   const el = $("#topTracks");
   if (!items.length) return (el.innerHTML = `<div class="empty">No listening in this range.</div>`);
+  animateList(el, `${S.range}|${S.sort.tracks}|${S.expanded.tracks}`, () => drawTopTracks(el, items));
+}
+function drawTopTracks(el, items) {
   const shown = S.expanded.tracks ? items : items.slice(0, 10);
   const max = items[0][S.sort.tracks];
   el.innerHTML = shown.map((t, i) => `
-    <div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}">
+    <div class="row" data-k="t:${esc(t.track_name)}|${esc(t.artist_name)}" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}">
       <div class="rank">${i + 1}</div>${art(t.image, t.album_name || t.track_name)}
       <div style="min-width:0"><div class="t1">${esc(t.track_name)}${moveBadge(i, t.prev_rank)}</div><div class="t2">${esc(t.artist_name)}</div>
         <div class="share"><i style="width:${(t[S.sort.tracks] / max) * 100}%"></i></div></div>
@@ -605,6 +638,8 @@ async function pollNow() {
     // Spotify's position was read some time ago (cache age) and the reply took time to arrive: add both so the bar matches the music
     if (n && n.playing) n.progress_ms += (n.age_ms || 0) + (performance.now() - t0) / 2;
     S.now = n; S.nowAt = performance.now(); renderNow();
+    const nk = n && n.playing ? n.track_id || n.track_name : null;
+    if (nk !== S.nowKey) { const was = S.nowKey; S.nowKey = nk; markLive(); if (was) [2500, 7000, 15000].forEach((ms) => setTimeout(pollStatus, ms)); }   // a song just ended: it lands in your history within seconds
     if (offStart() && !offForm && !!(n && n.playing) !== S.offBack) { S.offBack = !!(n && n.playing); loadOffline(); }   // live play again: offer to close the offline session
   } catch {}
 }
@@ -1101,6 +1136,7 @@ document.addEventListener("click", (e) => {
     if (a === "install") installHelp();
     if (a === "about") { location.href = "about"; return; }
     if (a === "icon") { openIconPicker(); return; }
+    if (a === "snow") { EncoreSnow.toggle(); return; }
     if (a === "backup") backupData();
     if (a === "devsync" && window.openDeviceSync) openDeviceSync();
     if (a === "lb") {

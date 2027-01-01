@@ -395,3 +395,32 @@ body.drawer-open .scrim { opacity: 1; pointer-events: auto; }
   .stat.big { grid-column: span 2; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+.shape-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
+.shape-row .sub { margin-right: 4px; }
+
+/* live rankings */
+.rk-new { animation: rkNew 1.8s ease-out; }
+.rk-bump .m1 { animation: rkBump 1.4s ease-out; }
+.mvlive { font: 700 11px var(--font); margin-left: 8px; padding: 1px 6px; border-radius: 99px; animation: rkPop .35s ease-out; }
+.mvlive.up { color: var(--on-accent); background: var(--accent); }
+.mvlive.down { color: var(--text); background: var(--line-2); }
+.live-row .t1::after { content: ""; display: inline-block; width: 12px; height: 11px; margin-left: 8px; vertical-align: -1px;
+  background: linear-gradient(var(--accent), var(--accent)) 0 100% / 3px 40% no-repeat, linear-gradient(var(--accent), var(--accent)) 50% 100% / 3px 90% no-repeat, linear-gradient(var(--accent), var(--accent)) 100% 100% / 3px 60% no-repeat;
+  animation: rkEq .9s steps(5) infinite; }
+.spot.live-row h3::after { content: "  ● playing now"; font: 600 12px var(--font); color: var(--accent); letter-spacing: 0; }
+@keyframes rkNew { from { background: rgba(var(--tint), .35); } to { background: transparent; } }
+@keyframes rkBump { 0% { color: var(--accent); transform: scale(1.18); } 100% { color: inherit; transform: none; } }
+@keyframes rkPop { from { transform: scale(.4); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes rkEq { 0% { background-size: 3px 40%, 3px 90%, 3px 60%; } 50% { background-size: 3px 100%, 3px 35%, 3px 85%; } 100% { background-size: 3px 55%, 3px 75%, 3px 30%; } }
+@media (prefers-reduced-motion: reduce) { .live-row .t1::after { animation: none; } }
+
+/* holiday snow (snow.js) */
+#snow { position: fixed; inset: 0; z-index: 30; pointer-events: none; }
+.snowy .card, .snowy .now { position: relative; }
+.snowy .card::before, .snowy .now::before { content: ""; position: absolute; left: 26px; right: 26px; top: -5px; height: 9px; z-index: 3; pointer-events: none;
+  background: radial-gradient(ellipse 11px 7px at 50% 100%, #eef5fd 96%, transparent) 0 0 / 22px 100% repeat-x, radial-gradient(ellipse 7px 5px at 50% 100%, #cfe0f2 96%, transparent) 9px 0 / 17px 100% repeat-x;
+  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, .3)); opacity: .94; }
+.snowy .card:nth-of-type(3n)::before { left: 60px; right: 14px; }
+.snowy .card:nth-of-type(3n+1)::before { left: 14px; right: 90px; }
+.snowy .now::before { top: 0; }
