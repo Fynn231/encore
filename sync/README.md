@@ -28,3 +28,10 @@ git commit -am "Turn on device sync" && ./publish.sh
   minutes with the dashboard closed, if Node 20+ is installed (`mac-sync.js`; the code is kept in `data/config.json`).
 - Spotify logins aren't synced.
 - Deleting data on one device doesn't delete it elsewhere (removed offline sessions are the exception).
+
+## Live duels
+
+The same worker also hosts live Artist Battler rooms (`/duel`). A room holds two decks (display names, artist names and Spotify
+image links) and the moves played, is deleted after 3 hours, and is only reachable by someone holding its random link. It never
+touches your synced listening history. Up to 300 rooms at a time. Tested in `tests/duel_relay.mjs`. After changing `worker.js`,
+run `cd sync && npx wrangler@4 deploy`; `publish.sh` only publishes the web app.
