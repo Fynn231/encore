@@ -418,9 +418,5 @@ body.drawer-open .scrim { opacity: 1; pointer-events: auto; }
 /* seasons (season.js): above the welcome screen too, so first-time visitors and demo users see it */
 #season { position: fixed; inset: 0; z-index: 71; pointer-events: none; }
 .snowy .card, .snowy .now { position: relative; }
-.snowy .card::before, .snowy .now::before { content: ""; position: absolute; left: 26px; right: 26px; top: -5px; height: 9px; z-index: 3; pointer-events: none;
-  background: radial-gradient(ellipse 11px 7px at 50% 100%, #eef5fd 96%, transparent) 0 0 / 22px 100% repeat-x, radial-gradient(ellipse 7px 5px at 50% 100%, #cfe0f2 96%, transparent) 9px 0 / 17px 100% repeat-x;
-  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, .3)); opacity: .94; }
-.snowy .card:nth-of-type(3n)::before { left: 60px; right: 14px; }
-.snowy .card:nth-of-type(3n+1)::before { left: 14px; right: 90px; }
-.snowy .now::before { top: 0; }
+.drift { position: absolute; top: -13px; height: 26px; z-index: 3; pointer-events: none; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .4)); }
+#now > .drift { top: 0; }
