@@ -4,15 +4,17 @@ const TV = { best: +(localStorage.getItem("encoreTriviaBest") || 0), g: null };
 const TV_ROUNDS = 10, TV_MAX = 5;
 
 function tvClues(a, rank, total, who) {   // who: null = your own library, else the friend's name
-  const you = who ? esc(who) : "You", your = who ? esc(who) + "'s" : "your", has = who ? "has" : "have", They = who ? "They're" : "They're";
-  const hrs = a.ms / 36e5, share = total ? (a.plays / total) * 100 : 0, g = (a.genres || [])[0];
-  const name = a.artist_name, words = name.split(/\s+/);
+  const you = who ? esc(who) : "You", your = who ? esc(who) + "'s" : "your", has = who ? "has" : "have";
+  const hrs = a.ms / 36e5, g = (a.genres || [])[0], name = a.artist_name, words = name.split(/\s+/), per = a.plays / Math.max(1, a.tracks);
+  // deliberately blurry at first: ranges, not exact figures; the precise numbers only come at the end
+  const band = (x, cuts) => { const i = cuts.findIndex((c) => x < c); return i <= 0 ? `under ${cuts[0]}` : i < 0 ? `over ${cuts[cuts.length - 1]}` : `${cuts[i - 1]} to ${cuts[i]}`; };
+  const oneIn = total && a.plays ? Math.round(total / a.plays) : 0, roundN = oneIn >= 100 ? Math.round(oneIn / 10) * 10 : oneIn;
   return [
-    `${you} ${who ? "has" : "have"} spent <b>${hrs >= 10 ? Math.round(hrs) : hrs.toFixed(1)} hours</b> with this artist.`,
-    `<b>${a.tracks}</b> different ${a.tracks === 1 ? "song" : "songs"} of theirs in ${your} history, <b>${a.plays.toLocaleString()}</b> plays in all (${share >= 1 ? share.toFixed(1) : share.toFixed(2)}% of everything ${who ? "they've" : "you've"} played).`,
-    `They're <b>#${rank}</b> in ${your} library, ${rank <= 3 ? "on the podium" : rank <= 10 ? "in the top 10" : rank <= 25 ? "in the top 25" : "a deeper cut"}.`,
-    g ? `Genre: <b>${esc(g)}</b>.` : `The name has <b>${name.replace(/\s/g, "").length} letters</b> across ${words.length} ${words.length === 1 ? "word" : "words"}.`,
-    `It starts with <b>${esc(name[0].toUpperCase())}</b>. The picture is coming into focus.`,
+    `${you} ${has} spent <b>${band(hrs, [2, 5, 10, 25, 50, 100, 250, 500])} hours</b> with this artist.`,
+    `${you} ${has} played <b>${band(a.tracks, [3, 6, 12, 25, 50, 100, 200])} different songs</b> of theirs, at ${per >= 40 ? "a heavy" : per >= 15 ? "a steady" : per >= 6 ? "a light" : "a passing"} <b>${Math.round(per)}</b> plays per song on average.`,
+    oneIn ? `About <b>1 in every ${roundN}</b> songs ${who ? "they play" : "you play"} is by them.` : `A small slice of ${your} plays.`,
+    `In ${your} library they sit ${rank <= 3 ? "on the <b>podium</b>" : rank <= 10 ? "in the <b>top 10</b>" : rank <= 25 ? "in the <b>top 25</b>" : "<b>outside the top 25</b>"}. ${g ? `Genre: <b>${esc(g)}</b>.` : "No genre on file."}`,
+    `It's exactly <b>#${rank}</b>. The name starts with <b>${esc(name[0].toUpperCase())}</b> and has <b>${name.replace(/\s/g, "").length} letters</b> across ${words.length} ${words.length === 1 ? "word" : "words"}.`,
   ];
 }
 
@@ -21,7 +23,7 @@ function tvClues(a, rank, total, who) {   // who: null = your own library, else 
 const tvBase = () => MODE === "local" ? location.origin + location.pathname.replace(/index\.html$/, "") : (window.ENCORE_CONFIG || {}).publicUrl || location.origin + "/";
 async function tvLink() {
   const pool = [...TV.items].sort(() => Math.random() - .5).slice(0, TV_ROUNDS);
-  const r = pool.map((a) => [a.artist_name, a.image || "", Math.round(a.ms), a.tracks, a.plays, a.rank, (a.genres || [])[0] || "", TV.items.filter((x) => x !== a).sort(() => Math.random() - .5).slice(0, 3).map((x) => x.artist_name)]);
+  const r = pool.map((a) => [a.artist_name, a.image || "", Math.round(a.ms), a.tracks, a.plays, a.rank, (a.genres || [])[0] || "", tvNear(a, 3).map((x) => x.artist_name)]);
   return tvBase() + "#trivia=" + await packCode({ v: 1, k: "tv", n: userName(), t: TV.total, r });
 }
 // untrusted link: rebuild every round from clamped, typed fields
@@ -60,10 +62,16 @@ function tvIntro() {
     ${F ? `<p class="sub2" style="max-width:560px;margin:0 auto 22px">${F.rounds.length} artists from <b>${esc(F.name)}</b>'s listening, described by their numbers. Guess who each one is, the fewer clues the better. ${rec ? `Your last score on them: <b>${rec.last}</b> (best ${rec.best}).` : ""}</p>
     <div class="p-actions" style="justify-content:center"><button class="p-cta" id="tvGo">Start</button>${canSend ? `<button class="p-cta ghost" id="tvShare">Challenge them back</button>` : ""}<button class="p-cta ghost" data-game="hub">Back to the crate</button></div></div>` : ""}
     ${F ? "" : `
-    <p class="sub2" style="max-width:560px;margin:0 auto 22px">Ten rounds. Each one is an artist from your own listening, described only by numbers. Clues come one at a time and the picture sharpens as you go. The fewer clues you need, the more you score (up to 5 a round). Send a friend a round of <i>your</i> artists and see how well they know you.</p>
+    <p class="sub2" style="max-width:560px;margin:0 auto 22px">Ten rounds. Each one is an artist from your own listening, described only by numbers. Clues start vague (ranges, not exact numbers), the wrong answers are artists you play about as much, and the picture sharpens as you go. The fewer clues you need, the more you score (up to 5 a round). Send a friend a round of <i>your</i> artists and see how well they know you.</p>
     <p class="sub2" style="font-size:14px">Your best: <b>${TV.best}</b> / ${TV_ROUNDS * TV_MAX}</p>
     <div class="p-actions" style="justify-content:center"><button class="p-cta" id="tvGo">Start</button><button class="p-cta ghost" id="tvShare">Challenge a friend</button><button class="p-cta ghost" data-game="hub">Back to the crate</button></div></div>`}`;
   $("#tvGo").onclick = tvStart; const sh = $("#tvShare"); if (sh) sh.onclick = tvShare;
+}
+
+// wrong answers are picked from artists ranked right around the real one, so rank and size can't give it away
+function tvNear(a, n) {
+  const close = TV.items.filter((x) => x.artist_name !== a.artist_name).sort((x, y) => Math.abs(x.rank - a.rank) - Math.abs(y.rank - a.rank)).slice(0, 7);
+  return close.sort(() => Math.random() - .5).slice(0, n);
 }
 
 function tvStart() {
@@ -76,13 +84,13 @@ function tvRound() {
   const g = TV.g;
   if (g.n >= g.pool.length) return tvEnd();
   const a = g.pool[g.n];
-  const F = TV.friend, decoys = F ? a._decoys : TV.items.filter((x) => x.artist_name !== a.artist_name).sort(() => Math.random() - .5).slice(0, 3);
+  const F = TV.friend, decoys = F ? a._decoys : tvNear(a, 3);
   g.cur = { a, clues: tvClues(a, a.rank, F ? F.total : TV.total, F ? F.name : null), shown: 1, options: [a, ...decoys].sort(() => Math.random() - .5), done: false };
   tvDraw();
 }
 
 function tvDraw(result) {
-  const g = TV.g, c = g.cur, blur = result ? 0 : Math.max(0, 26 - c.shown * 5.5), pts = TV_MAX + 1 - c.shown;
+  const g = TV.g, c = g.cur, blur = result ? 0 : Math.max(0, 34 - c.shown * 7), pts = TV_MAX + 1 - c.shown;
   STAGE().innerHTML = `<div class="game tv"><div class="p-kicker">Round ${g.n + 1} of ${g.pool.length} · ${g.score} pts${g.streak > 1 ? ` · 🔥 ${g.streak} in a row` : ""}</div>
     <div class="tv-card"><div class="tv-pic ${result ? "open" : ""}"><img alt="" src="${esc(c.a.image || "")}" style="filter:blur(${blur}px) ${result ? "" : "saturate(.6)"}"><span>${result ? esc(c.a.artist_name) : "?"}</span></div>
       <ol class="tv-clues">${c.clues.slice(0, c.shown).map((t, i) => `<li style="animation-delay:${i === c.shown - 1 ? 0 : 0}ms">${t}</li>`).join("")}</ol>
