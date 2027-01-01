@@ -41,8 +41,24 @@ const Local = (() => {
     p.h = dt.getHours(); p.w = (dt.getDay() + 6) % 7; p.k = songKey(p.t, p.a); p.st = p.ms >= STREAM ? 1 : 0;
     return p;
   }
-  const pack = (p) => [p.ts, p.tid, p.t, p.a, p.al, p.ms, p.sk, p.sh, p.pl, p.src];
-  const unpack = (r) => enrich({ ts: r[0], tid: r[1], t: r[2], a: r[3], al: r[4], ms: r[5], sk: r[6], sh: r[7], pl: r[8], src: r[9] });
+  const pack = (p) => [p.ts, p.tid, p.t, p.a, p.al, p.ms, p.sk, p.sh, p.pl, p.src, p.oa || null];
+  const unpack = (r) => enrich({ ts: r[0], tid: r[1], t: r[2], a: r[3], al: r[4], ms: r[5], sk: r[6], sh: r[7], pl: r[8], src: r[9], oa: r[10] || null });
+
+  /* ── credit fixes (see "credit fixes" in server.py): an old artist name counts for the new one, and a song can be
+     credited to the right artist. p.oa keeps the name Spotify gave so a fix can be undone. ── */
+  let credits = { aliases: {}, tracks: [] };
+  function fixArtist(tid, title, artist) {
+    if (!Object.keys(credits.aliases).length && !credits.tracks.length) return artist;
+    for (const t of credits.tracks) if ((t.track_id && tid === t.track_id) || songKey(title, artist) === songKey(t.title, t.was)) { artist = t.artist; break; }
+    const seen = new Set();
+    while (Object.prototype.hasOwnProperty.call(credits.aliases, artist) && !seen.has(artist)) { seen.add(artist); artist = credits.aliases[artist]; }
+    return artist;
+  }
+  function applyCredit(p) {
+    const n = fixArtist(p.tid, p.t, p.a);
+    if (n !== p.a) { p.oa = p.oa || p.a; p.a = n; }
+    return p;
+  }
   function reindex() {
     touch();
     plays.sort((x, y) => x.ts - y.ts);
@@ -66,6 +82,8 @@ const Local = (() => {
     artistImg = new Map(Object.entries((await kvGet("artistImg")) || {}));
     offline = (await kvGet("offline")) || [];
     offlineGone = (await kvGet("offlineGone")) || [];
+    const cr = (await kvGet("credits")) || {};
+    credits = { aliases: cr.aliases || {}, tracks: cr.tracks || [] };
     reindex();
     if ((await kvGet("dataV")) !== 2) {   // one-time repair: earlier versions counted Account data and live plays twice
       const basic = plays.filter((p) => p.src === "basic");
@@ -799,7 +817,7 @@ const Local = (() => {
     const take = (p) => { const s = slot(p.k, Math.floor(p.ts / 60)); idx.set(s, idx.get(s).filter((x) => x !== p)); };
     const at = (p, d = 0) => idx.get(slot(p.k, Math.floor(p.ts / 60) + d)) || [];
     plays.forEach(put);
-    incoming.forEach(enrich);
+    incoming.forEach((p) => { applyCredit(p); enrich(p); });
     const add = (p) => { plays.push(p); put(p); added++; };
     // A backup or another device can send a skip and a full listen of one song from the same minute. `used` marks plays
     // that already have a partner in this batch, and identical Account data plays pair up first.
@@ -1234,6 +1252,66 @@ const Local = (() => {
   /* ── router ── */
   const memo = new Map(), CACHED = new Set(["overview", "top", "timeline", "clock", "calendar", "insights", "years", "artist", "track", "day", "play/eras",
     "play/profile", "play/wrap", "play/releases", "play/onthisday", "play/race", "play/period", "play/months", "play/rewind", "play/moments"]);
+  function rebuildCredits() {
+    let changed = 0;
+    for (const p of plays) {
+      if (p.oa) { p.a = p.oa; p.oa = null; }
+      const n = fixArtist(p.tid, p.t, p.a);
+      if (n !== p.a) { p.oa = p.a; p.a = n; changed++; }
+      enrich(p);
+    }
+    reindex(); memo.clear();
+    return changed;
+  }
+  function creditSuggestions() {
+    const by = new Map();
+    for (const p of plays) {
+      if (!p.tid || !p.st) continue;
+      const m = by.get(p.tid) || by.set(p.tid, new Map()).get(p.tid), e = m.get(p.a) || m.set(p.a, { n: 0, last: 0 }).get(p.a);
+      e.n++; e.last = Math.max(e.last, p.ts);
+    }
+    const pairs = new Map();
+    for (const [tid, m] of by) {
+      if (m.size < 2) continue;
+      const names = [...m].sort((x, y) => x[1].last - y[1].last), nw = names[names.length - 1];
+      for (const old of names.slice(0, -1)) {
+        if (old[0].trim().toLowerCase() === nw[0].trim().toLowerCase()) continue;
+        const k = old[0] + "\n" + nw[0], e = pairs.get(k) || pairs.set(k, { from: old[0], to: nw[0], tracks: 0, example: [], plays_from: 0, plays_to: 0 }).get(k);
+        e.tracks++; e.plays_from += old[1].n; e.plays_to += nw[1].n;
+        if (e.example.length < 3) e.example.push((plays.find((p) => p.tid === tid) || {}).t);
+      }
+    }
+    return [...pairs.values()].sort((x, y) => y.plays_from + y.plays_to - x.plays_from - x.plays_to).slice(0, 8);
+  }
+  const creditsView = () => ({
+    aliases: Object.keys(credits.aliases).sort().map((f) => ({ from: f, to: credits.aliases[f], plays: plays.filter((p) => p.oa === f).length })),
+    tracks: credits.tracks, suggestions: creditSuggestions(),
+  });
+  async function creditChange(o) {
+    const clean = (x) => String(x || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    const nw = { aliases: { ...credits.aliases }, tracks: [...credits.tracks] };
+    if (o.op === "alias") {
+      const f = clean(o.from), t = clean(o.to);
+      if (!f || !t || f === t) throw new Error("Pick two different names.");
+      let x = t; const seen = new Set();
+      while (Object.prototype.hasOwnProperty.call(nw.aliases, x) && !seen.has(x)) { seen.add(x); x = nw.aliases[x]; }
+      if (x === f) throw new Error(`That would make a loop: ${t} already points back to ${f}.`);
+      nw.aliases[f] = t;
+    } else if (o.op === "track") {
+      const t = { track_id: clean(o.track_id) || null, title: clean(o.title), was: clean(o.was), artist: clean(o.artist) };
+      if (!t.title || !t.artist) throw new Error("Need the song and the artist it belongs to.");
+      nw.tracks = nw.tracks.filter((x) => !(x.track_id === t.track_id && x.title === t.title && x.was === t.was)).concat([t]);
+    } else if (o.op === "remove_alias") delete nw.aliases[clean(o.from)];
+    else if (o.op === "remove_track") nw.tracks = nw.tracks.filter((x) => !((x.track_id || "") === clean(o.track_id) && x.title === clean(o.title) && x.was === clean(o.was)));
+    else throw new Error("Unknown change.");
+    if (Object.keys(nw.aliases).length + nw.tracks.length > 500) throw new Error("That's a lot of fixes. Remove some first.");
+    credits = nw;
+    await kvSet("credits", credits);
+    const changed = rebuildCredits();
+    await save();
+    return { ...creditsView(), changed };
+  }
+
   async function handle(path, opts = {}) {
     await load();
     const u = new URL(path, location.href), route = u.pathname.replace(/^.*\/api\//, ""), q = Object.fromEntries(u.searchParams);
@@ -1248,6 +1326,7 @@ const Local = (() => {
     if (route === "local/lb/connect") return connectLB(q.user);
     if (route === "local/lb/sync") return { ok: true, added: await syncLB() };
     if (route === "local/lb/disconnect") { disconnectLB(); return { ok: true }; }
+    if (route === "credits") return opts.method === "POST" ? creditChange(JSON.parse(opts.body)) : creditsView();
     if (route === "offline") return opts.method === "POST" ? offlineAdd(JSON.parse(opts.body)) : { sessions: offlineSessions() };
     if (route === "offline/delete") { const { id } = JSON.parse(opts.body); offline = offline.filter((s) => s.id !== id); offlineGone = [...new Set([...offlineGone, id])]; touch(); await kvSet("offline", offline); await kvSet("offlineGone", offlineGone); return { sessions: offlineSessions() }; }
     if (route === "sync") { const added = (await syncRecent()) + (await syncLB()); return { ok: true, added }; }

@@ -426,3 +426,13 @@ body.drawer-open .scrim { opacity: 1; pointer-events: auto; }
 #offline.active { order: -1; border-color: var(--accent); }
 
 .metric[data-live]::after { content: attr(data-live); display: block; margin-top: 2px; font-size: 11px; color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* fix artist names */
+.fixrow { display: flex; justify-content: flex-end; }
+.fixrow .btn { font-size: 12.5px; padding: 6px 12px; opacity: .8; }
+.crow { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--line, rgba(255,255,255,.1)); }
+.crow small { display: block; margin-top: 3px; color: var(--faint); font-size: 12px; line-height: 1.4; }
+.cbtns { display: flex; gap: 8px; flex-shrink: 0; }
+.crform { display: grid; gap: 8px; width: 100%; }
+.crform input { padding: 9px 12px; border-radius: 10px; background: var(--surface-3); border: 1px solid var(--line, rgba(255,255,255,.1)); color: inherit; font: inherit; }
+@media (max-width: 520px) { .crow { flex-direction: column; align-items: stretch; } .cbtns { justify-content: flex-end; } }

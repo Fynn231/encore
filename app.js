@@ -739,6 +739,7 @@ async function openArtist(name) {
         <div class="kpi"><div class="label">In this range</div><div class="value">${fmt(a.in_range.plays)}</div></div>
       </div>
       ${a.first ? `<div class="firstlisten">${!a.first.sure ? `You were already playing <b>${esc(a.name)}</b> when your history here begins. Last played ${ago(a.total.last_ts)}.` : `You first heard <b>${esc(a.name)}</b> on <b>${dateFmt(a.first.ts, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b> with “${esc(a.first.track_name)}”, ${fmt(daysAgo)} days ago. Last played ${ago(a.total.last_ts)}.`}</div>` : ""}
+      <div class="fixrow"><button class="btn ghost" data-cr="aka" data-name="${esc(a.name)}">Also known as…</button></div>
       <div><h3>Your history with ${esc(a.name)}</h3><div class="d-chart" id="dchart"></div></div>
       <div><h3>Your top tracks · ${fmt(a.total.tracks)} played</h3>
         ${a.tracks.map((t, i) => `<div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}"><div class="rank">${i + 1}</div>${art(t.image, t.track_name)}<div style="min-width:0"><div class="t1">${esc(t.track_name)}</div><div class="t2">since ${dateFmt(t.first_ts, { month: "short", year: "numeric" })}</div></div><div class="metric"><div class="m1">${fmt(t.plays)}</div><div class="m2">${fmtMin(t.ms)} min</div></div></div>`).join("")}
@@ -764,6 +765,7 @@ async function openTrack(id, name, artist) {
       <div class="firstlisten">${t.first_sure ? `First played <b>${dateFmt(t.first_ts, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b>.` : "Already in rotation when your history here begins."} Most recently ${ago(t.last_ts)}.</div>
       <div id="dmoment"></div>
       <div><h3>Plays over time</h3><div class="d-chart" id="dchart"></div></div>
+      <div class="fixrow"><button class="btn ghost" data-cr="wrong" data-id="${esc(t.track_id || "")}" data-title="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}">Wrong artist?</button></div>
       ${t.track_id && !t.track_id.startsWith("demo") ? `<a class="btn" href="https://open.spotify.com/track/${esc(t.track_id)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : ""}
     </div>`);
   areaChart($("#dchart"), t.history, { metric: "plays", id: "dg" });
@@ -1142,6 +1144,8 @@ document.addEventListener("click", (e) => {
   if (vm) return openMonth(vm.dataset.month);
   const dy = t.closest("[data-day]");
   if (dy) { hideTip(); return openDay(dy.dataset.day); }
+  const cr = t.closest("[data-cr]");
+  if (cr) return creditClick(cr);
   const ao = t.closest("[data-artist-open]");
   if (ao) { e.preventDefault(); return openArtist(ao.dataset.artistOpen); }
   const tr = t.closest("[data-track]");
@@ -1162,6 +1166,7 @@ document.addEventListener("click", (e) => {
     if (a === "install") installHelp();
     if (a === "about") { location.href = "about"; return; }
     if (a === "icon") { openIconPicker(); return; }
+    if (a === "credits") { openCredits(); return; }
     if (a === "season") { EncoreSeason.next(); return; }
     if (a === "backup") backupData();
     if (a === "devsync" && window.openDeviceSync) openDeviceSync();
@@ -1210,7 +1215,7 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   MODE = await detectMode();
   if (MODE === "local") {
     document.body.classList.add("local");
-    $("#menu").innerHTML = `<button data-act="about">About encore</button><div class="swatches" role="group" aria-label="Colour theme"><span>Theme</span></div>`+`<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button><button data-act="devsync" hidden>Sync my devices…</button><button data-act="icon">App icon…</button><button data-act="backup">Back up my data…</button>
+    $("#menu").innerHTML = `<button data-act="about">About encore</button><div class="swatches" role="group" aria-label="Colour theme"><span>Theme</span></div>`+`<button data-act="spconnect" hidden>Connect Spotify (invite only)…</button><button data-act="import">Import Spotify export…</button><button data-act="lb">Connect ListenBrainz (free, no limit)…</button><button data-act="name">Name on your covers…</button><button data-act="install">Install encore as an app…</button><button data-act="devsync" hidden>Sync my devices…</button><button data-act="icon">App icon…</button><button data-act="credits">Fix artist names…</button><button data-act="backup">Back up my data…</button>
       <button data-act="demo">Load demo data</button><button data-act="wipe" class="danger">Delete my data from this device</button>`;
     if ("serviceWorker" in navigator) {
       // when an updated version takes over, reload once so old and new files never mix (skipped on a first-ever visit)
@@ -1237,3 +1242,52 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   setInterval(pollStatus, 20000);
   setInterval(() => api("/api/recent?limit=30").then((r) => { S.data.recent = r.items; renderRecent(r.items); }), 60000);
 })();
+
+
+/* ── fix artist names: a renamed artist counts as one, and a song can be credited to the right artist ── */
+const crNo = () => new Set(JSON.parse(localStorage.getItem("encoreCreditNo") || "[]"));
+async function creditDo(o, msg) {
+  try {
+    const r = await api("/api/credits", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(o) });
+    toast(msg + (r.changed ? ` · ${fmt(r.changed)} plays updated` : ""));
+    loadAll();
+    return r;
+  } catch (e) { toast(e.message); }
+}
+async function openCredits() {
+  const c = await api("/api/credits"), no = crNo(), sug = c.suggestions.filter((x) => !no.has(x.from + "\n" + x.to));
+  window.__cr = { sug };
+  openDrawer(`<div class="d-body" style="padding-top:28px"><h1>Fix artist names</h1>
+    <p class="sub">Spotify files some music under an old name or the wrong artist. Fixes here count everywhere, and every one can be undone.</p>
+    ${sug.length ? `<h3>Looks like the same artist</h3>` + sug.map((x, i) => `<div class="crow"><div><b>${esc(x.from)}</b> → <b>${esc(x.to)}</b><small>${fmt(x.tracks)} shared ${x.tracks === 1 ? "song" : "songs"}, like ${esc((x.example || []).join(", "))}. ${fmt(x.plays_from)} plays under the old name.</small></div>
+      <div class="cbtns"><button class="btn" data-cr="merge" data-i="${i}">Merge</button><button class="btn ghost" data-cr="no" data-i="${i}">Not the same</button></div></div>`).join("") : ""}
+    <h3>Your fixes</h3>
+    ${c.aliases.length || c.tracks.length ? c.aliases.map((x) => `<div class="crow"><div><b>${esc(x.from)}</b> counts as <b>${esc(x.to)}</b><small>${fmt(x.plays)} plays moved</small></div><div class="cbtns"><button class="btn ghost" data-cr="undo-alias" data-from="${esc(x.from)}">Undo</button></div></div>`).join("") +
+      c.tracks.map((x) => `<div class="crow"><div><b>${esc(x.title)}</b> belongs to <b>${esc(x.artist)}</b><small>Spotify says ${esc(x.was)}</small></div><div class="cbtns"><button class="btn ghost" data-cr="undo-track" data-id="${esc(x.track_id || "")}" data-title="${esc(x.title)}" data-was="${esc(x.was)}">Undo</button></div></div>`).join("") : `<div class="empty">No fixes yet.</div>`}
+    <h3>Merge two names by hand</h3>
+    <div class="crow"><div class="crform"><input id="crFrom" placeholder="Old name (e.g. THEME)" autocomplete="off"><input id="crTo" placeholder="Name to count it as (e.g. Trent Mason)" autocomplete="off"></div>
+      <div class="cbtns"><button class="btn" data-cr="manual">Merge</button></div></div>
+  </div>`);
+}
+async function creditClick(b) {
+  const k = b.dataset.cr, x = k === "merge" || k === "no" ? (window.__cr.sug || [])[+b.dataset.i] : null;
+  if (k === "merge") { if (await creditDo({ op: "alias", from: x.from, to: x.to }, `${x.from} now counts as ${x.to}`)) openCredits(); }
+  else if (k === "no") { const no = crNo(); no.add(x.from + "\n" + x.to); localStorage.setItem("encoreCreditNo", JSON.stringify([...no])); openCredits(); }
+  else if (k === "undo-alias") { if (await creditDo({ op: "remove_alias", from: b.dataset.from }, "Fix undone")) openCredits(); }
+  else if (k === "undo-track") { if (await creditDo({ op: "remove_track", track_id: b.dataset.id, title: b.dataset.title, was: b.dataset.was }, "Fix undone")) openCredits(); }
+  else if (k === "manual") {
+    const f = $("#crFrom").value.trim(), t = $("#crTo").value.trim();
+    if (f && t && (await creditDo({ op: "alias", from: f, to: t }, `${f} now counts as ${t}`))) openCredits();
+  } else if (k === "aka") {
+    const other = (prompt(`Is ${b.dataset.name} also known by another name? Type the other name exactly as it appears in your stats:`) || "").trim();
+    if (!other) return;
+    const newer = confirm(`Count ${other} as ${b.dataset.name}?\n\nOK: ${other} becomes ${b.dataset.name}.\nCancel: ${b.dataset.name} becomes ${other}.`);
+    const r = await creditDo(newer ? { op: "alias", from: other, to: b.dataset.name } : { op: "alias", from: b.dataset.name, to: other }, "Names merged");
+    if (r) openArtist(newer ? b.dataset.name : other);
+  } else if (k === "wrong") {
+    const right = (prompt(`Who is ${b.dataset.title} really by? Spotify says ${b.dataset.artist}.`) || "").trim();
+    if (!right || right === b.dataset.artist) return;
+    const r = await creditDo({ op: "track", track_id: b.dataset.id, title: b.dataset.title, was: b.dataset.artist, artist: right }, `${b.dataset.title} now belongs to ${right}`);
+    if (r) openArtist(right);
+  }
+}
