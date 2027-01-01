@@ -328,6 +328,14 @@ def insert_play(c, p, used=None):
     claim = (lambda r: used.add(r["id"])) if used is not None else (lambda r: None)
     free = lambda rows: next((r for r in rows if used is None or r["id"] not in used), None)
     if src in ("api", "lb"):
+        # a play encore saw happening (live_poll) before Spotify's history listed it: the history's version wins
+        row = c.execute("SELECT id FROM plays WHERE song=? AND source='api' AND reason_end='livepoll' AND ts BETWEEN ? AND ? ORDER BY ABS(ts-?) LIMIT 1",
+                        (song, ts - 120, ts + 120, ts)).fetchone()
+        if row:
+            claim(row)
+            c.execute("UPDATE plays SET ts=?, track_id=?, album_name=?, ms_played=?, reason_end=NULL WHERE id=?",
+                      (ts, p.get("track_id"), p.get("album_name"), ms, row["id"]))
+            return "merged"
         # Spotify reports the same exact time for a play on every fetch
         row = c.execute("SELECT id FROM plays WHERE song=? AND ts BETWEEN ? AND ? AND source!='basic' LIMIT 1", (song, ts - 5, ts + 5)).fetchone()
         if row:
@@ -671,6 +679,52 @@ def sync_recent():
     return added
 
 
+# Spotify's "recently played" list sometimes leaves plays out (private sessions, plays on other devices, quick
+# repeats). So encore also watches what is playing and, when a song has run 30s+, records it itself. When Spotify's
+# list does include it later, insert_play() swaps in Spotify's version of the same play (tagged reason_end='livepoll').
+LP = {}
+LP_IDLE = 45     # seconds without playing before a song counts as finished
+
+
+def live_finish(now):
+    st = LP.pop("cur", None)
+    if not st or st["max"] < STREAM_MS:
+        return False
+    c = db()
+    ts = int(st["seen"])
+    song = song_key(st["name"], st["artist"])
+    if c.execute("SELECT 1 FROM plays WHERE song=? AND ts BETWEEN ? AND ? AND source!='basic' LIMIT 1", (song, ts - 90, ts + 90)).fetchone():
+        return False    # already in (Spotify's list or an earlier pass)
+    with write_lock:
+        c.execute("""INSERT INTO plays(ts,track_id,track_name,artist_name,album_name,ms_played,reason_end,source,song)
+                     VALUES(?,?,?,?,?,?,?,?,?)""", (ts, st["id"], st["name"], st["artist"], st["album"], st["dur"], "livepoll", "api", song))
+        c.commit()
+    return True
+
+
+def live_poll():
+    """Call every few seconds. Returns True when it added a play."""
+    now = time.time()
+    d = api_now({})
+    st = LP.get("cur")
+    if d.get("track_id") and d.get("playing"):
+        prog = (d.get("progress_ms") or 0) + int((now - d.get("fetched_at", now)) * 1000)
+        if st and (st["id"] != d["track_id"] or (prog < 8000 and st["max"] > 20000)):
+            added = live_finish(now)     # another song, or this one started over
+            st = None
+        else:
+            added = False
+        if not st:
+            st = LP["cur"] = {"id": d["track_id"], "name": d["track_name"], "artist": (d["artist_name"] or "").split(", ")[0],
+                              "album": d.get("album_name"), "dur": d.get("duration_ms") or 0, "max": 0, "seen": now}
+        st["max"] = max(st["max"], prog)
+        st["seen"] = now
+        return added
+    if st and now - st["seen"] > LP_IDLE:
+        return live_finish(now)
+    return False
+
+
 # Background enrichment: fills in album art & artist photos for things shown on screen.
 enrich_q = {"tracks": set(), "artists": set()}
 enrich_lock = threading.Lock()
@@ -780,7 +834,7 @@ def run_device_sync():
 
 
 def worker():
-    last_poll = last_lb = last_dev = 0
+    last_poll = last_lb = last_dev = last_live = 0
     while True:
         try:
             if not DEMO and (read_json(CONFIG_PATH, {}) or {}).get("listenbrainz_user") and (
@@ -803,6 +857,12 @@ def worker():
                         except Exception:
                             traceback.print_exc()   # e.g. the disk is full, so even the error can't be saved
                 run_enrichment()
+                if time.time() - last_live >= 6:
+                    last_live = time.time()
+                    try:
+                        live_poll()
+                    except Exception:
+                        traceback.print_exc()
         except Exception:
             traceback.print_exc()
         sync_now.wait(3)
