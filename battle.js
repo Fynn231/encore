@@ -184,8 +184,8 @@ function btDraw(result) {
         ${btBase("you", "You", shown.you)}</div></div>
     <div class="bt-say" id="btSay">${result ? result.text : cpuAttacks ? `${esc(g.foe)} plays <b>${esc(g.incoming.name)}</b> (ATK ${g.incoming.atk}, ${BT_TYPES[g.incoming.type][0]}). Pick who stands in front of it. Every card is used once.` : "Pick the artist you'll attack with. They answer after you choose."}</div>
     ${result ? `<div class="p-actions" style="justify-content:center"><button class="p-cta" id="btNext">${last ? "See the result" : "Next round"}</button></div>` : ""}
-    ${spells ? `<div class="bt-spellbar"><div class="p-kicker">Spell · arm one, then play a card</div>${spells}</div>` : ""}
-    <div class="bt-tray"><div class="bt-hand">${mine}</div></div></div>`;
+    <div class="bt-tray"><div class="bt-hand">${mine}</div></div>
+    ${spells ? `<div class="bt-spellbar"><div class="p-kicker">Spell · arm one, then play a card</div>${spells}</div>` : ""}</div>`;
   $$("[data-play]").forEach((el) => (el.onclick = () => btPlay(el.dataset.play)));
   $$("[data-spell]").forEach((el) => (el.onclick = () => { g.armed = g.armed === el.dataset.spell ? null : el.dataset.spell; Snd.tick(); btDraw(); }));
   const n = $("#btNext"); if (n) n.onclick = () => { g.round++; btRound(); };

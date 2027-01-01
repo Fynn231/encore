@@ -504,7 +504,7 @@ async function loadFresh() {
     const tile = (go, kicker, title, sub, img, seed) => `<button class="fresh-tile" ${go}>
       <div class="art" style="${artStyle(img, seed)}">${img ? "" : esc(initials(seed))}</div>
       <div style="min-width:0"><div class="fk">${kicker}</div><div class="t1">${esc(title)}</div><div class="t2">${esc(sub)}</div></div><span class="go">▶</span></button>`;
-    el.innerHTML = `<div class="fresh-head"><h2>Fresh pressings</h2><span class="sub">New records from your listening, every day</span></div><div class="fresh-row">
+    el.innerHTML = `<div class="fresh-head"><h2>Your latest releases</h2><span class="sub">Today's single, this week's EP and what you played on this day</span></div><div class="fresh-row">
       ${tile(`data-fresh="single" data-date="${d0.date}"`, d0.date === r.today ? "Today's single" : "Latest single", (d0.top || {}).track_name || d0.label, `${d0.label} · ${fmtMin(d0.ms)} min`, (d0.top || {}).image, (d0.top || {}).track_name || "single")}
       ${w0 ? tile(`data-fresh="ep" data-date="${w0.date}"`, "This week's EP", w0.label, `${w0.album ? "Built around " + w0.album + " · " : ""}${fmtMin(w0.ms)} min so far`, (w0.top || {}).image, w0.label) : ""}
       ${r.on_this_day_years.length ? tile(`data-fresh="otd"`, "On this day", `${r.on_this_day_years.length} year${r.on_this_day_years.length > 1 ? "s" : ""} of ${new Date().toLocaleDateString(undefined, { month: "long", day: "numeric" })}`, `What you played in ${r.on_this_day_years.slice(0, 2).join(" & ")}`, null, "On this day")
