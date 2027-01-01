@@ -1199,7 +1199,12 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
       // when an updated version takes over, reload once so old and new files never mix (skipped on a first-ever visit)
       const hadController = !!navigator.serviceWorker.controller;
       navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !window._swReloaded) { window._swReloaded = true; location.reload(); } });
-      navigator.serviceWorker.register("sw.js").catch(() => {});
+      // an installed app can stay open for days and only checks for a new version when it loads: look again whenever it's brought back and every 20 minutes
+      navigator.serviceWorker.register("sw.js").then((reg) => {
+        const look = () => reg.update().catch(() => {});
+        document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") look(); });
+        setInterval(look, 20 * 60000);
+      }).catch(() => {});
     }
     const msg = await Local.callback();
     if (msg) toast(msg, 7000);
