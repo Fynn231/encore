@@ -313,6 +313,7 @@ function renderNow() {
       const p = Math.min(n.duration_ms, base + (n.playing ? performance.now() - t0 : 0));
       const bar = $("#pbar"); if (!bar) return;
       bar.style.transform = `scaleX(${p / n.duration_ms})`;   // a transform, not width: no layout work on every frame
+      if (n.playing && p >= n.duration_ms - 200 && !S.endKick) { S.endKick = true; [0, 700, 1500, 2500, 4000].forEach((ms) => setTimeout(pollNow, ms)); setTimeout(() => (S.endKick = false), 9000); }   // the song is over: ask for the next one right away, don't wait out the 3 s poll
       const txt = fmtDur(p), cur = $("#pcur"); if (cur.textContent !== txt) cur.textContent = txt;
       if (n.playing) nowTimer = requestAnimationFrame(tick);
     };
@@ -647,7 +648,7 @@ async function pollNow() {
     S.clk = key ? { key, pos: n.progress_ms, at: tNow } : null;
     S.now = n; S.nowAt = tNow; renderNow();
     const nk = n && n.playing ? n.track_id || n.track_name : null;
-    if (nk !== S.nowKey) { const was = S.nowKey; S.nowKey = nk; markLive(); if (was) [2500, 7000, 15000].forEach((ms) => setTimeout(pollStatus, ms)); }   // a song just ended: it lands in your history within seconds
+    if (nk !== S.nowKey) { const was = S.nowKey; S.nowKey = nk; markLive(); if (was) [2500, 7000, 15000].forEach((ms) => setTimeout(() => { if (MODE === "local") api("/api/sync", { method: "POST" }).catch(() => {}).then(pollStatus); else pollStatus(); }, ms)); }   // the browser-only version asks Spotify for the finished song itself instead of waiting for its 2-minute check   // a song just ended: it lands in your history within seconds
     if (offStart() && !offForm && !!(n && n.playing) !== S.offBack) { S.offBack = !!(n && n.playing); loadOffline(); }   // live play again: offer to close the offline session
   } catch {}
 }
@@ -1209,6 +1210,8 @@ addEventListener("encore:art", () => { clearTimeout(window._artT); window._artT 
   await Promise.all([loadAll(), pollNow()]);
   fillSwatches();
   setInterval(pollNow, 3000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { pollNow(); pollStatus(); } });   // a backgrounded window throttles timers; catch up the moment it's back
+  addEventListener("focus", () => { pollNow(); });
   setInterval(pollStatus, 20000);
   setInterval(() => api("/api/recent?limit=30").then((r) => { S.data.recent = r.items; renderRecent(r.items); }), 60000);
 })();
