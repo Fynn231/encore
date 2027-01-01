@@ -124,7 +124,6 @@ main { position: relative; z-index: 1; max-width: 1320px; margin: 0 auto; paddin
 .off-list div { display: flex; gap: 12px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); margin-top: 7px; }
 .off-list div span:first-child { flex: 1; color: var(--text); }
 
-@media (max-width: 720px) { #offline { order: -1; } }   /* first thing on a phone */
 
 /* device sync */
 #syncDlg { z-index: 75; }
@@ -420,3 +419,6 @@ body.drawer-open .scrim { opacity: 1; pointer-events: auto; }
 .snowy .card, .snowy .now { position: relative; }
 .drift { position: absolute; top: -13px; height: 26px; z-index: 3; pointer-events: none; transform-origin: 50% 100%; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .4)); }
 #now > .drift { top: 0; }
+
+.hero { order: -2; }
+#offline.active { order: -1; border-color: var(--accent); }
