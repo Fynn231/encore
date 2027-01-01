@@ -798,7 +798,10 @@ def worker():
                     try:
                         sync_recent()
                     except Exception as e:
-                        meta_set("last_sync", {"at": int(time.time()), "added": 0, "error": str(e)[:200]})
+                        try:
+                            meta_set("last_sync", {"at": int(time.time()), "added": 0, "error": str(e)[:200]})
+                        except Exception:
+                            traceback.print_exc()   # e.g. the disk is full, so even the error can't be saved
                 run_enrichment()
         except Exception:
             traceback.print_exc()
@@ -1662,7 +1665,7 @@ def api_status(q):
     return {"lb_user": (read_json(CONFIG_PATH, {}) or {}).get("listenbrainz_user"), "lb_sync": meta_get("lb_sync"), "lb_plays": lb_plays,
             "lb_backfilling": bool(meta_get("lb_backfill")), "demo": DEMO, "configured": bool(sp.client_id) or DEMO, "connected": sp.connected() or DEMO, "user": user or ({"name": "Demo listener"} if DEMO else None),
             "redirect_uri": REDIRECT_URI, "counts": counts, "last_sync": meta_get("last_sync"), "last_import": meta_get("last_import"),
-            "poll_seconds": POLL_SECONDS}
+            "poll_seconds": POLL_SECONDS, "disk_free_mb": shutil.disk_usage(DATA).free // 1048576}
 
 
 

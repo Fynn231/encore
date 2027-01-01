@@ -9,7 +9,9 @@ const fmt = (n) => nf.format(Math.round(n || 0));
 const mins = (ms) => (ms || 0) / 60000;
 const fmtMin = (ms) => fmt(mins(ms));
 const fmtDur = (ms) => { const s = Math.floor((ms || 0) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
-const fmtHours = (ms) => { const h = (ms || 0) / 3.6e6; return h >= 100 ? fmt(h) + " h" : h >= 1 ? h.toFixed(1) + " h" : fmtMin(ms) + " min"; };
+// under an hour, show seconds too ("13m 42s"), so a few songs of listening is visible; an hour or more stays in minutes
+const durTxt = (ms) => { const t = Math.max(0, Math.round((ms || 0) / 1000)); return t < 3600 ? `${Math.floor(t / 60)}m ${String(t % 60).padStart(2, "0")}s` : fmt(Math.round(t / 60)) + " min"; };
+const fmtHours = (ms) => { const h = (ms || 0) / 3.6e6; return h >= 100 ? fmt(h) + " h" : h >= 1 ? h.toFixed(1) + " h" : durTxt(ms); };
 const dateFmt = (ts, o = { month: "short", day: "numeric", year: "numeric" }) => new Date(ts * 1000).toLocaleDateString(undefined, o);
 const DAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const hourLabel = (h) => (h % 12 || 12) + (h < 12 ? " AM" : " PM");
@@ -351,7 +353,16 @@ function markLive() {
   if (!n || !n.playing || !n.track_name) return;
   const a = "a:" + (n.artist_name || "").split(", ")[0], t = `t:${n.track_name}|${n.artist_name}`;
   document.querySelectorAll("#topArtists [data-k], #topTracks [data-k]").forEach((x) => { if (x.dataset.k === a || x.dataset.k === t) x.classList.add("live-row"); });
+  tickLive();
 }
+
+// The song playing right now isn't in the totals until it finishes, so the playing row shows its running time next to the total.
+function tickLive() {
+  const c = S.clk, on = c && S.now && S.now.playing, txt = on ? `+${mmss(Math.min(S.now.duration_ms || 1e9, c.pos + performance.now() - c.at))} playing now` : "";
+  document.querySelectorAll(".live-row .metric").forEach((m) => { if (txt) { if (m.dataset.live !== txt) m.dataset.live = txt; } else delete m.dataset.live; });
+  document.querySelectorAll("[data-live]:not(.live-row .metric)").forEach((m) => delete m.dataset.live);
+}
+setInterval(tickLive, 1000);
 
 function renderTopArtists(items) {
   const el = $("#topArtists");
@@ -373,7 +384,7 @@ function drawTopArtists(el, items) {
         <div class="rank">${j + 2}</div>${art(a.image, a.artist_name, "round")}
         <div style="min-width:0"><div class="t1">${esc(a.artist_name)}${moveBadge(j + 1, a.prev_rank)}</div>
           <div class="share"><i style="width:${(a[S.sort.artists] / max) * 100}%"></i></div></div>
-        <div class="metric"><div class="m1">${S.sort.artists === "ms" ? fmtMin(a.ms) + " min" : fmt(a.plays)}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" : fmtMin(a.ms) + " min"}</div></div>
+        <div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.ms) : fmt(a.plays)}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" : durTxt(a.ms)}</div></div>
       </div>`).join("")}`;
 }
 
@@ -390,7 +401,7 @@ function drawTopTracks(el, items) {
       <div class="rank">${i + 1}</div>${art(t.image, t.album_name || t.track_name)}
       <div style="min-width:0"><div class="t1">${esc(t.track_name)}${moveBadge(i, t.prev_rank)}</div><div class="t2">${esc(t.artist_name)}</div>
         <div class="share"><i style="width:${(t[S.sort.tracks] / max) * 100}%"></i></div></div>
-      <div class="metric"><div class="m1">${S.sort.tracks === "ms" ? fmtMin(t.ms) + " min" : fmt(t.plays)}</div><div class="m2">${S.sort.tracks === "ms" ? fmt(t.plays) + " streams" : fmtMin(t.ms) + " min"}</div></div>
+      <div class="metric"><div class="m1">${S.sort.tracks === "ms" ? durTxt(t.ms) : fmt(t.plays)}</div><div class="m2">${S.sort.tracks === "ms" ? fmt(t.plays) + " streams" : durTxt(t.ms)}</div></div>
     </div>`).join("");
 }
 
@@ -686,7 +697,9 @@ function renderSync(st) {
   }
   else if (st.demo) { el.className = "sync live"; lab.textContent = "Demo data"; }
   else if (!st.connected) { el.className = "sync"; lab.textContent = "Not connected"; }
+  else if (st.disk_free_mb != null && st.disk_free_mb < 500) { el.className = "sync err"; lab.textContent = "Disk almost full"; el.title = `Only ${st.disk_free_mb} MB is free on this Mac, so encore can't save new plays. Free some space and it will catch up by itself.`; }
   else if (ls && ls.error) { el.className = "sync err"; lab.textContent = "Sync issue"; el.title = ls.error; }
+  else if (ls && Date.now() / 1000 - ls.at > 900) { el.className = "sync err"; lab.textContent = `Not syncing · last ${ago(ls.at)}`; el.title = "encore hasn't pulled new plays for a while. Is the Mac asleep, offline, or low on disk space?"; }
   else { el.className = "sync live"; lab.textContent = ls ? `Live · synced ${ago(ls.at)}` : "Live · syncing…"; el.title = `Pulls new plays from Spotify every ${st.poll_seconds / 60} min`; }
   if (!st.local) {
     const lbi = $("#menu [data-act=lb]");
