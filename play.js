@@ -251,7 +251,7 @@ function show(view, opts) {
   P.view = view;
   $("#pBack").hidden = view === "hub";
   STAGE().scrollTop = 0;
-  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, battle: renderBattle, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet, ug: renderUG, box: renderBox, mix: renderMix, race: renderRace })[view](opts);
+  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, battle: renderBattle, trivia: renderTrivia, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet, ug: renderUG, box: renderBox, mix: renderMix, race: renderRace })[view](opts);
 }
 
 /* ── hub ── */
@@ -259,6 +259,7 @@ const GAMES = [
   { id: "box", title: "Year in Review", sub: "Your whole year as a story you can watch, with a poster to share." },
   { id: "mix", title: "Make a Playlist", sub: "Turn an era, a month or your forgotten favourites into a Spotify playlist." },
   { id: "battle", title: "Artist Battler", sub: "Your top artists as cards. Build a deck, cast spells your listening unlocked, duel the crate." },
+  { id: "trivia", title: "Artist Trivia", sub: "Guess who it is from the numbers your listening left behind. Fewer clues, more points." },
   { id: "race", title: "Chart Race", sub: "Your top artists climbing through the year. Save it as a video." },
   { id: "rel", title: "Singles, EPs & LPs", sub: "Each day pressed as a single, each week as an EP, each month as an LP, plus what you played on this day." },
   { id: "liner", title: "Period Recap", sub: "Your top songs and artists for the period, pressed to vinyl one track at a time." },
