@@ -309,6 +309,8 @@ def fill_songs():
         c.execute("ALTER TABLE plays ADD COLUMN song TEXT")
     for t, a in c.execute("SELECT DISTINCT track_name, artist_name FROM plays WHERE song IS NULL").fetchall():
         c.execute("UPDATE plays SET song=? WHERE song IS NULL AND track_name=? AND artist_name=?", (song_key(t, a), t, a))
+    if "orig_artist" not in [r[1] for r in c.execute("PRAGMA table_info(plays)")]:
+        c.execute("ALTER TABLE plays ADD COLUMN orig_artist TEXT")   # the artist name before a credit fix (see credit_rules)
     c.execute("CREATE INDEX IF NOT EXISTS plays_song ON plays(song, ts)")
     c.commit()
 
@@ -321,9 +323,137 @@ def fill_songs():
 LIVE = "('api','lb')"
 
 
+# ───────────────────────────── credit fixes ─────────────────────────────
+# Spotify credits some music to the wrong artist, or to an old name. Two kinds of fix, kept in meta 'credit_fixes':
+#   aliases  {"THEME": "Trent Mason"}   every play by the old name counts for the new one
+#   tracks   [{track_id, title, was, artist}]   one song credited to the right artist
+# Fixes apply to new plays as they arrive (fix_artist) and to old ones when a rule changes (rebuild_credits);
+# plays.orig_artist remembers the name Spotify gave, so any fix can be undone.
+_CR = {"v": None}
+
+
+def credit_rules():
+    if _CR["v"] is None:
+        v = meta_get("credit_fixes", None) or {}
+        _CR["v"] = {"aliases": dict(v.get("aliases") or {}), "tracks": list(v.get("tracks") or [])}
+    return _CR["v"]
+
+
+def fix_artist(track_id, title, artist):
+    r = credit_rules()
+    if not r["aliases"] and not r["tracks"]:
+        return artist
+    for t in r["tracks"]:
+        if (t.get("track_id") and track_id == t["track_id"]) or song_key(title, artist) == song_key(t["title"], t["was"]):
+            artist = t["artist"]
+            break
+    seen = set()
+    while artist in r["aliases"] and artist not in seen:
+        seen.add(artist)
+        artist = r["aliases"][artist]
+    return artist
+
+
+def rebuild_credits():
+    """Put every play back to the artist Spotify gave, then apply the current rules. Returns how many plays changed."""
+    with write_lock:
+        c = db()
+        for tid, t, a, o in c.execute("SELECT DISTINCT track_id, track_name, artist_name, orig_artist FROM plays WHERE orig_artist IS NOT NULL").fetchall():
+            c.execute("UPDATE plays SET artist_name=?, orig_artist=NULL, song=? WHERE track_id IS ? AND track_name=? AND artist_name=? AND orig_artist=?",
+                      (o, song_key(t, o), tid, t, a, o))
+        changed, targets = 0, set()
+        for tid, t, a in c.execute("SELECT DISTINCT track_id, track_name, artist_name FROM plays").fetchall():
+            n = fix_artist(tid, t, a)
+            if n != a:
+                changed += c.execute("UPDATE plays SET orig_artist=?, artist_name=?, song=? WHERE track_id IS ? AND track_name=? AND artist_name=?",
+                                     (a, n, song_key(t, n), tid, t, a)).rowcount
+                targets.add(n)
+        c.commit()
+    _cache.clear()
+    queue_enrich(artist_names=targets)
+    return changed
+
+
+def save_credit_rules(rules):
+    meta_set("credit_fixes", rules)
+    _CR["v"] = None
+    return rebuild_credits()
+
+
+def credit_suggestions():
+    """Names that look like one artist: the same Spotify track turns up under two of them (a rename)."""
+    by = {}
+    for r in db().execute("SELECT track_id, artist_name, COUNT(*) n, MAX(ts) last FROM plays WHERE track_id IS NOT NULL AND ms_played>=? GROUP BY track_id, artist_name", (STREAM_MS,)):
+        by.setdefault(r["track_id"], []).append((r["artist_name"], r["n"], r["last"]))
+    pairs = {}
+    for tid, names in by.items():
+        if len(names) < 2:
+            continue
+        names.sort(key=lambda x: x[2])
+        new = names[-1]
+        for old in names[:-1]:
+            if old[0].strip().lower() == new[0].strip().lower():
+                continue
+            p = pairs.setdefault((old[0], new[0]), {"from": old[0], "to": new[0], "tracks": 0, "example": [], "plays_from": 0, "plays_to": 0})
+            p["tracks"] += 1
+            p["plays_from"] += old[1]
+            p["plays_to"] += new[1]
+            if len(p["example"]) < 3:
+                p["example"].append(tid)
+    out = []
+    for p in sorted(pairs.values(), key=lambda p: -(p["plays_from"] + p["plays_to"]))[:8]:
+        p["example"] = [r[0] for r in db().execute("SELECT track_name FROM plays WHERE track_id IN (%s) GROUP BY track_id" % ",".join("?" * len(p["example"])), p["example"])]
+        out.append(p)
+    return out
+
+
+def api_credits(q):
+    r = credit_rules()
+    c = db()
+    al = [{"from": f, "to": t, "plays": c.execute("SELECT COUNT(*) FROM plays WHERE orig_artist=?", (f,)).fetchone()[0]} for f, t in sorted(r["aliases"].items())]
+    return {"aliases": al, "tracks": r["tracks"], "suggestions": credit_suggestions()}
+
+
+def credit_change(o):
+    """Apply one POSTed change: {"op": "alias"|"track"|"remove_alias"|"remove_track", ...}."""
+    op, r = o.get("op"), credit_rules()
+    new = {"aliases": dict(r["aliases"]), "tracks": list(r["tracks"])}
+    clean = lambda x: re.sub(r"\s+", " ", str(x or "")).strip()[:200]
+    if op == "alias":
+        f, t = clean(o.get("from")), clean(o.get("to"))
+        if not f or not t or f == t:
+            raise ValueError("Pick two different names.")
+        x, seen = t, set()
+        while x in new["aliases"] and x not in seen:   # the new name must not lead back to the old one
+            seen.add(x)
+            x = new["aliases"][x]
+        if x == f:
+            raise ValueError("That would make a loop: %s already points back to %s." % (t, f))
+        new["aliases"][f] = t
+    elif op == "track":
+        t = {"track_id": clean(o.get("track_id")) or None, "title": clean(o.get("title")), "was": clean(o.get("was")), "artist": clean(o.get("artist"))}
+        if not t["title"] or not t["artist"]:
+            raise ValueError("Need the song and the artist it belongs to.")
+        new["tracks"] = [x for x in new["tracks"] if not (x.get("track_id") == t["track_id"] and x["title"] == t["title"] and x["was"] == t["was"])] + [t]
+    elif op == "remove_alias":
+        new["aliases"].pop(clean(o.get("from")), None)
+    elif op == "remove_track":
+        new["tracks"] = [x for x in new["tracks"] if not ((x.get("track_id") or "") == clean(o.get("track_id")) and x["title"] == clean(o.get("title")) and x["was"] == clean(o.get("was")))]
+    else:
+        raise ValueError("Unknown change.")
+    if len(new["aliases"]) + len(new["tracks"]) > 500:
+        raise ValueError("That's a lot of fixes. Remove some first.")
+    changed = save_credit_rules(new)
+    return dict(api_credits({}), changed=changed)
+
+
 def insert_play(c, p, used=None):
     """Insert a play unless encore already has it. Returns 'added' | 'merged' | 'dup'. Every match is one play to
     one play, so a song on loop keeps all its plays. `used` holds rows already matched during one 'basic' import."""
+    was = p["artist_name"]
+    fixed = fix_artist(p.get("track_id"), p["track_name"], was)
+    if fixed != was:
+        p = dict(p, artist_name=fixed)
     song, ts, ms, src = song_key(p["track_name"], p["artist_name"]), p["ts"], p["ms_played"], p["source"]
     claim = (lambda r: used.add(r["id"])) if used is not None else (lambda r: None)
     free = lambda rows: next((r for r in rows if used is None or r["id"] not in used), None)
@@ -373,10 +503,10 @@ def insert_play(c, p, used=None):
             return "merged"
     cur = c.execute(
         """INSERT INTO plays(ts,track_id,track_name,artist_name,album_name,ms_played,skipped,shuffle,
-           reason_start,reason_end,platform,country,offline,source,song) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           reason_start,reason_end,platform,country,offline,source,song,orig_artist) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (ts, p.get("track_id"), p["track_name"], p["artist_name"], p.get("album_name"), ms,
          p.get("skipped"), p.get("shuffle"), p.get("reason_start"), p.get("reason_end"), p.get("platform"),
-         p.get("country"), p.get("offline"), src, song))
+         p.get("country"), p.get("offline"), src, song, was if fixed != was else None))
     if used is not None:
         used.add(cur.lastrowid)
     return "added"
@@ -692,12 +822,14 @@ def live_finish(now):
         return False
     c = db()
     ts = int(st["seen"])
+    was, st["artist"] = st["artist"], fix_artist(st["id"], st["name"], st["artist"])
     song = song_key(st["name"], st["artist"])
     if c.execute("SELECT 1 FROM plays WHERE song=? AND ts BETWEEN ? AND ? AND source!='basic' LIMIT 1", (song, ts - 90, ts + 90)).fetchone():
         return False    # already in (Spotify's list or an earlier pass)
     with write_lock:
-        c.execute("""INSERT INTO plays(ts,track_id,track_name,artist_name,album_name,ms_played,reason_end,source,song)
-                     VALUES(?,?,?,?,?,?,?,?,?)""", (ts, st["id"], st["name"], st["artist"], st["album"], st["dur"], "livepoll", "api", song))
+        c.execute("""INSERT INTO plays(ts,track_id,track_name,artist_name,album_name,ms_played,reason_end,source,song,orig_artist)
+                     VALUES(?,?,?,?,?,?,?,?,?,?)""", (ts, st["id"], st["name"], st["artist"], st["album"], st["dur"], "livepoll", "api", song,
+                                                      was if was != st["artist"] else None))
         c.commit()
     return True
 
@@ -2233,6 +2365,7 @@ ROUTES = {
     "/api/clock": api_clock, "/api/calendar": api_calendar, "/api/recent": api_recent, "/api/years": api_years,
     "/api/insights": api_insights, "/api/artist": api_artist, "/api/track": api_track, "/api/search": api_search,
     "/api/offline": lambda q: {"sessions": offline_sessions()},
+    "/api/credits": api_credits,
     "/api/prefs": lambda q: {"prefs": meta_get("prefs")},
     "/api/devsync": lambda q: {"background": bool(NODE), "on": bool((read_json(CONFIG_PATH, {}) or {}).get("sync_code")), "last": meta_get("devsync")},
     "/api/day": api_day, "/api/play/race": api_play_race, "/api/play/period": api_play_period, "/api/play/months": api_play_months, "/api/play/rewind": api_play_rewind, "/api/play/moments": api_play_moments,
@@ -2337,6 +2470,11 @@ class Handler(BaseHTTPRequestHandler):
                 res = import_bytes(name, body)
                 sync_now.set()
                 return self.send(200, res)
+            if u.path == "/api/credits":
+                try:
+                    return self.send(200, credit_change(json.loads(body or b"{}")))
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
             if u.path == "/api/lb/connect":
                 try:
                     return self.send(200, lb_connect(json.loads(body or b"{}").get("user")))

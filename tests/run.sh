@@ -8,6 +8,8 @@ node tests/test_vibes.mjs
 node tests/sync_prefs.mjs
 node tests/duel_relay.mjs
 python3 -I tests/live_poll.py "$(mktemp -d)"
+python3 -I tests/credits.py "$(mktemp -d)"
+node tests/credits.mjs
 WORK=$(mktemp -d)
 python3 -I tests/engines_py.py "$WORK"
 node tests/engines_js.mjs "$WORK"
