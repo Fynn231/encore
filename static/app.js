@@ -312,8 +312,8 @@ function renderNow() {
     const tick = () => {
       const p = Math.min(n.duration_ms, base + (n.playing ? performance.now() - t0 : 0));
       const bar = $("#pbar"); if (!bar) return;
-      bar.style.width = (p / n.duration_ms) * 100 + "%";
-      $("#pcur").textContent = fmtDur(p);
+      bar.style.transform = `scaleX(${p / n.duration_ms})`;   // a transform, not width: no layout work on every frame
+      const txt = fmtDur(p), cur = $("#pcur"); if (cur.textContent !== txt) cur.textContent = txt;
       if (n.playing) nowTimer = requestAnimationFrame(tick);
     };
     tick();
@@ -637,7 +637,15 @@ async function pollNow() {
     const t0 = performance.now(), n = await api("/api/now");
     // Spotify's position was read some time ago (cache age) and the reply took time to arrive: add both so the bar matches the music
     if (n && n.playing) n.progress_ms += (n.age_ms || 0) + (performance.now() - t0) / 2;
-    S.now = n; S.nowAt = performance.now(); renderNow();
+    // Each reading is a little noisy (cache age, network). Re-anchoring to every one makes the bar jump about, so when it's the same
+    // song and close to where the clock already says, only nudge toward it. A seek or a new song snaps straight away.
+    const key = n && n.playing ? n.track_id || n.track_name : null, tNow = performance.now(), c = S.clk;
+    if (key && c && c.key === key) {
+      const pred = c.pos + (tNow - c.at), err = n.progress_ms - pred;
+      if (Math.abs(err) < 2500) n.progress_ms = pred + err * 0.2;
+    }
+    S.clk = key ? { key, pos: n.progress_ms, at: tNow } : null;
+    S.now = n; S.nowAt = tNow; renderNow();
     const nk = n && n.playing ? n.track_id || n.track_name : null;
     if (nk !== S.nowKey) { const was = S.nowKey; S.nowKey = nk; markLive(); if (was) [2500, 7000, 15000].forEach((ms) => setTimeout(pollStatus, ms)); }   // a song just ended: it lands in your history within seconds
     if (offStart() && !offForm && !!(n && n.playing) !== S.offBack) { S.offBack = !!(n && n.playing); loadOffline(); }   // live play again: offer to close the offline session
@@ -1136,7 +1144,7 @@ document.addEventListener("click", (e) => {
     if (a === "install") installHelp();
     if (a === "about") { location.href = "about"; return; }
     if (a === "icon") { openIconPicker(); return; }
-    if (a === "snow") { EncoreSnow.toggle(); return; }
+    if (a === "season") { EncoreSeason.next(); return; }
     if (a === "backup") backupData();
     if (a === "devsync" && window.openDeviceSync) openDeviceSync();
     if (a === "lb") {
