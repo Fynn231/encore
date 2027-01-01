@@ -90,6 +90,10 @@ async function btCall(path, method = "GET", body, secret) {
 }
 const btAttackerSide = (round) => (round % 2 === 0 ? "a" : "b");
 const btOppAttacks = (g) => (BT.live ? btAttackerSide(g.round) !== BT.live.side : g.round % 2 === 0);
+const BT_SAVE = "encoreLive";
+const btSaved = () => { try { const o = JSON.parse(localStorage.getItem(BT_SAVE) || "null"); return o && o.room && Date.now() - o.at < 3 * 3600_000 ? o : null; } catch { return null; } };
+const btSave = (L) => localStorage.setItem(BT_SAVE, JSON.stringify({ room: L.room, secret: L.secret, side: L.side, mine: L.mine, at: Date.now() }));
+const btForget = () => localStorage.removeItem(BT_SAVE);
 function btLiveStop() { if (BT.live && BT.live.timer) clearInterval(BT.live.timer); if (BT.live) BT.live.timer = null; }
 function btLivePoll(onState) {   // polls until the view changes or the duel is over
   const L = BT.live; btLiveStop(); let fails = 0, busy = false;
@@ -97,7 +101,7 @@ function btLivePoll(onState) {   // polls until the view changes or the duel is 
     if (P.view !== "battle" || BT.live !== L) return btLiveStop();
     if (busy) return; busy = true;
     try { L.state = await btCall("/duel/" + L.room, "GET", undefined, L.secret); fails = 0; onState(L.state); }
-    catch (e) { if (!e.status) console.warn("duel poll", e); if (e.status === 404) { btLiveStop(); toast("That duel has ended."); btDeckScreen(); } else if (++fails === 6) toast("Lost the connection. Still trying…"); }
+    catch (e) { if (!e.status) console.warn("duel poll", e); if (e.status === 404) { btLiveStop(); BT.live = null; btForget(); toast("That duel has ended."); btDeckScreen(); } else if (++fails === 6) toast("Lost the connection. Still trying…"); }
     busy = false;
   }, 1000);
 }
@@ -105,7 +109,10 @@ async function btLiveHost() {
   if (BT.deck.length !== 5 || btCost(BT.deck) > BT_BUDGET) return;
   let made; try { made = await btCall("/duel", "POST", { p: btPayload() }); } catch { return toast("Couldn't open a duel room. Try again in a moment."); }
   BT.live = { room: made.room, secret: made.secret, side: "a", mine: BT.deck.slice(), opp: null, my: {} };
-  const link = btBase_() + "#duel=" + made.room;
+  btSave(BT.live); btLobby();
+}
+function btLobby() {
+  const L = BT.live, link = btBase_() + "#duel=" + L.room;
   STAGE().innerHTML = `<div class="game bt" style="padding-top:8vh"><div class="p-kicker">Live duel</div><h1>Waiting for a friend…</h1>
     <p class="sub2" style="max-width:520px;margin:0 auto 22px">Send them this link. The duel starts the moment they open it and pick their deck. Keep this page open.</p>
     <div class="bt-room">${esc(link)}</div>
@@ -114,16 +121,15 @@ async function btLiveHost() {
     try { if (navigator.share) { await navigator.share({ title: "encore live duel", text: "Duel me live in encore", url: link }); return; } } catch { /* cancelled */ }
     try { await navigator.clipboard.writeText(link); toast("Link copied. Send it to a friend."); } catch { prompt("Copy this link and send it to a friend:", link); }
   };
-  $("#btCancel").onclick = () => { btLiveStop(); BT.live = null; btDeckScreen(); };
-  const L = BT.live;
-  btLivePoll((st) => { if (st.b && !L.opp) { try { L.opp = btCheck(st.b); } catch { btLiveStop(); BT.live = null; toast("Their deck didn't check out."); return btDeckScreen(); } btLiveStop(); btStart(); } });
+  $("#btCancel").onclick = () => { btLiveStop(); BT.live = null; btForget(); btDeckScreen(); };
+  btLivePoll((st) => { if (st.b && !L.opp) { try { L.opp = btCheck(st.b); } catch { btLiveStop(); BT.live = null; btForget(); toast("Their deck didn't check out."); return btDeckScreen(); } btLiveStop(); btStart(); } });
 }
 async function btLiveJoin() {
   const inv = BT.invite; if (!inv || BT.deck.length !== 5 || btCost(BT.deck) > BT_BUDGET) return;
   let joined; try { joined = await btCall(`/duel/${inv.room}/join`, "POST", { p: btPayload() }); } catch (e) { return toast(e.status === 409 ? "That duel already has two players." : e.status === 404 ? "That duel has ended." : "Couldn't join. Try again."); }
   BT.live = { room: inv.room, secret: joined.secret, side: "b", mine: BT.deck.slice(), opp: null, my: {} };
-  try { const st = await btCall("/duel/" + inv.room, "GET", undefined, joined.secret); BT.live.opp = btCheck(st.a); } catch { BT.live = null; return toast("Couldn't load their deck."); }
-  BT.invite = null; btStart();
+  try { const st = await btCall("/duel/" + inv.room, "GET", undefined, joined.secret); BT.live.opp = btCheck(st.a); } catch { BT.live = null; btForget(); return toast("Couldn't load their deck."); }
+  BT.invite = null; btSave(BT.live); btStart();
 }
 // the spell a side may cast in a round: one they declared, and haven't cast before
 function btSpellOf(side, r) {
@@ -159,7 +165,7 @@ async function btLivePlay(id) {
   if (!oppAtt) btDraw();   // I attacked: show that I'm waiting for their answer
   btLiveStep();            // I defended: their attack is already here, so this resolves the round
 }
-function btLiveResolve() {
+function btLiveResolve(silent) {   // silent: replaying a finished round after a reload, so no sound or animation
   const g = BT.g, L = BT.live, r = g.round, st = L.state; if (g.resolvedRound === r) return; g.resolvedRound = r; g.phase = "clash";
   const attSide = btAttackerSide(r), defSide = attSide === "a" ? "b" : "a", youAtt = attSide === L.side;
   const pick = (side) => { const mv = st["m" + side][r]; return side === L.side ? BT.cards.find((c) => c.id === L.mine[mv.card]) : L.opp.cards[mv.card]; };
@@ -182,10 +188,38 @@ function btLiveResolve() {
   for (const sd of ["a", "b"]) if (heals[sd]) lp[sd] = Math.min(BT_LP, lp[sd] + heals[sd]);
   g.you.lp = lp[L.side]; g.cpu.lp = lp[L.side === "a" ? "b" : "a"];
   const youWon = youAtt ? hit : !hit, text = `<b>${esc(att.name)}</b> attacks with <b>${atk}</b> into <b>${esc(dfn.name)}</b>'s <b>${def}</b>. ${hit ? `It lands for <b>${dmg}</b> damage.` : `It bounces and costs ${youAtt ? "you" : esc(L.opp.name)} <b>${recoil}</b>.`}${note.length ? `<small class="bt-note">${note.join(" · ")}</small>` : ""}`;
+  if (silent) return;
   youWon ? Snd.win() : Snd.miss();
   btDraw({ youCard: mineCard, cpuCard: foeCard, youWon, cpuWon: !youWon, text, cpuAttacks: !youAtt, hit, dmg, recoil, heal: heals[L.side], before });
 }
 
+// After a reload: rebuild the duel by replaying every finished round from the moves stored on the relay.
+async function btLiveResume(saved) {
+  let st; try { st = await btCall("/duel/" + saved.room, "GET", undefined, saved.secret); } catch { btForget(); return false; }
+  if (st.side !== saved.side) { btForget(); return false; }
+  if (!saved.mine.every((id) => BT.cards.some((c) => c.id === id))) { btForget(); return false; }   // your crate changed since: can't rebuild the same deck
+  BT.deck = saved.mine.slice();
+  const L = BT.live = { room: saved.room, secret: saved.secret, side: saved.side, mine: saved.mine.slice(), opp: null, my: { ...st["m" + saved.side] }, state: st, gone: false };
+  const theirs = saved.side === "a" ? st.b : st.a;
+  if (!theirs) { btLobby(); return true; }   // still waiting for a friend to join
+  try { L.opp = btCheck(theirs); } catch { BT.live = null; btForget(); return false; }
+  btStart(true);
+  const g = BT.g; let r = 0;
+  for (; r < 5; r++) {
+    g.round = r;
+    if (!(st.ma[r] && st.mb[r])) break;
+    btLiveResolve(true); g.phase = "pick";
+    if (g.you.lp <= 0 || g.cpu.lp <= 0) { r++; break; }
+  }
+  for (const id of BT.spells.filter((x) => x.ok).map((x) => x.id)) if (Object.values(L.my).some((m) => m.spell === id)) g.left.delete(id);
+  g.round = r;
+  if (g.round >= 5 || g.you.lp <= 0 || g.cpu.lp <= 0) { btEnd(); return true; }
+  toast("Back in the duel.");
+  if (L.my[r]) {   // I'd already played this round and was waiting for them
+    g.phase = "await"; btDraw(); btLivePoll((s2) => { L.state = s2; btLiveStep(); }); btLiveStep();
+  } else btRound();
+  return true;
+}
 function btCard(c, { mini = false, cls = "", attrs = "" } = {}) {
   const t = BT_TYPES[c.type][0];
   return `<div class="bc ${c.rar} t-${c.type} ${mini ? "mini" : ""} ${cls}" ${attrs}>
@@ -208,6 +242,9 @@ async function renderBattle(opts = {}) {
   if (BT.cards.length < 8) { STAGE().innerHTML = `<div class="p-empty">The battler needs at least 8 artists in your history. Listen a little more (or load the demo) and come back.</div>`; return; }
   BT.spells = btSpells(ov, clock); BT.g = null;
   if (!BT.deck.length || !BT.deck.every((id) => BT.cards.some((c) => c.id === id))) BT.deck = btAutoDeck();
+  const saved = !opts.room && !opts.code && btSaved();
+  if (saved && await btLiveResume(saved)) return;
+  if (opts.room) btForget();
   btDeckScreen();
 }
 
@@ -246,11 +283,11 @@ async function btShare() {
   try { await navigator.clipboard.writeText(text); toast("Deck link copied. Send it to a friend."); } catch { prompt("Copy this link and send it to a friend:", link); }
 }
 
-function btStart() {
+function btStart(resume) {
   const F = BT.friend, L = BT.live, yours = BT.deck.map((id) => BT.cards.find((c) => c.id === id));
   let foeHand, rounds;
   if (L) {   // a live duel: their deck is exactly what they sent, and nothing is random
-    foeHand = L.opp.cards.map((c) => ({ ...c })); rounds = 0;
+    foeHand = L.opp.cards.slice(); rounds = 0;
   } else if (F) {   // their deck exactly as they built it; a friend with more spells unlocked casts more
     foeHand = F.cards.map((c) => ({ ...c })); rounds = F.spells.length >= 3 ? 2 : F.spells.length ? 1 : 0;
   } else {   // the crate fights back with artists you don't have in your deck, built within the same budget
@@ -262,7 +299,8 @@ function btStart() {
   if (!L) foeHand.sort(() => Math.random() - .5);
   const spellRounds = new Set([0, 1, 2, 3, 4].sort(() => Math.random() - .5).slice(0, rounds));
   BT.g = { you: { lp: BT_LP, hand: yours.slice() }, cpu: { lp: BT_LP, hand: foeHand }, foe: L ? L.opp.name : F ? F.name : "The crate", round: 0, left: new Set(BT.spells.filter((x) => x.ok).map((x) => x.id)), armed: null, spellRounds, phase: "pick", incoming: null };
-  if (L) { L.state = null; L.gone = false; }
+  if (L && !resume) { L.state = null; L.gone = false; }
+  if (resume) return;
   Snd.needle(); btRound();
 }
 const btBeats = (a, b) => BT_TYPES[a.type][1] === b.type;
@@ -300,12 +338,12 @@ function btDraw(result) {
       <div class="bt-side near"><div class="bt-slot you">${result ? btCard(result.youCard, { cls: "bfield" + (result.youWon ? " won" : " lost") }) : `<div class="bc empty bfield">${cpuAttacks ? "Choose a defender" : "Choose an attacker"}</div>`}<small>${cpuAttacks ? "YOU DEFEND" : "YOU ATTACK"}</small></div>
         ${btBase("you", "You", shown.you)}</div></div>
     <div class="bt-say" id="btSay">${result ? result.text : g.phase === "wait" ? `Waiting for <b>${esc(g.foe)}</b> to choose their attacker…` : g.phase === "await" ? `Your card is in. Waiting for <b>${esc(g.foe)}</b> to answer…` : cpuAttacks ? `${esc(g.foe)} plays <b>${esc(g.incoming.name)}</b> (ATK ${g.incoming.atk}, ${BT_TYPES[g.incoming.type][0]}). Pick who stands in front of it. Every card is used once.` : "Pick the artist you'll attack with. They answer after you choose."}</div>
-    ${L && L.gone && !result ? `<p class="sub2" style="font-size:13px">${esc(g.foe)} hasn't been seen for a minute. They may have left. <button class="p-cta ghost" id="btLeave">Leave the duel</button></p>` : ""}${result ? `<div class="p-actions" style="justify-content:center"><button class="p-cta" id="btNext">${last ? "See the result" : "Next round"}</button></div>` : ""}
+    ${L && !result ? `<p class="sub2" style="font-size:13px">${L.gone ? `${esc(g.foe)} hasn't been seen for a minute. They may have left. ` : ""}<button class="p-cta ghost" id="btLeave">Leave the duel</button></p>` : ""}${result ? `<div class="p-actions" style="justify-content:center"><button class="p-cta" id="btNext">${last ? "See the result" : "Next round"}</button></div>` : ""}
     <div class="bt-tray"><div class="bt-hand">${mine}</div></div>
     ${spells ? `<div class="bt-spellbar"><div class="p-kicker">Spell · arm one, then play a card</div>${spells}</div>` : ""}</div>`;
   $$("[data-play]").forEach((el) => (el.onclick = () => btPlay(el.dataset.play)));
   $$("[data-spell]").forEach((el) => (el.onclick = () => { g.armed = g.armed === el.dataset.spell ? null : el.dataset.spell; Snd.tick(); btDraw(); }));
-  const lv = $("#btLeave"); if (lv) lv.onclick = () => { btLiveStop(); BT.live = null; BT.g = null; btDeckScreen(); };
+  const lv = $("#btLeave"); if (lv) lv.onclick = () => { btLiveStop(); BT.live = null; BT.g = null; btForget(); btDeckScreen(); };
   const n = $("#btNext"); if (n) n.onclick = () => { g.round++; btRound(); };
   if (result) btClash(result);
 }
@@ -379,7 +417,7 @@ function btPlay(id) {
 
 function g_over() { if (BT.g) BT.g.phase = "over"; }
 function btEnd() {
-  btLiveStop(); g_over(); const g = BT.g, L = BT.live, F = BT.friend || (L && { name: L.opp.name }), diff = g.you.lp - g.cpu.lp, win = diff > 0, draw = diff === 0;
+  btLiveStop(); btForget(); g_over(); const g = BT.g, L = BT.live, F = BT.friend || (L && { name: L.opp.name }), diff = g.you.lp - g.cpu.lp, win = diff > 0, draw = diff === 0;
   if (!draw) { btRecord(win); if (F) btFriendRecord(F.name, win); } const rec = btRecord(), fr = F ? btFriendRecord(F.name) : null;
   win ? Snd.reveal("win") : Snd.miss();
   const score = `${Math.max(0, Math.round(g.you.lp))} LP to ${Math.max(0, Math.round(g.cpu.lp))}`;

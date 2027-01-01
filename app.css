@@ -422,3 +422,5 @@ body.drawer-open .scrim { opacity: 1; pointer-events: auto; }
 
 .hero { order: -2; }
 #offline.active { order: -1; border-color: var(--accent); }
+
+.metric[data-live]::after { content: attr(data-live); display: block; margin-top: 2px; font-size: 11px; color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }
