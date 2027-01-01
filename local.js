@@ -1108,17 +1108,18 @@ const Local = (() => {
   }
   R.now = () => {
     if (!tok()) return { playing: false };
-    if (Date.now() - nowCache.at > 5000) {
+    if (Date.now() - nowCache.at > 2000) {
       nowCache.at = Date.now();
       spGet("/me/player?additional_types=track").then((d) => {
         if (!d || !d.item || d.item.type !== "track") { nowCache.data = { playing: false }; return; }
         const it = d.item, img = smallImg((it.album || {}).images), big = ((it.album || {}).images || [])[0]?.url || img;
         nowCache.data = { playing: !!d.is_playing, track_id: it.id, track_name: it.name, artist_name: it.artists.map((a) => a.name).join(", "), album_name: (it.album || {}).name,
-          image: img, image_lg: big, progress_ms: d.progress_ms || 0, duration_ms: it.duration_ms, device: (d.device || {}).name, fetched_at: Date.now() / 1000,
+          image: img, image_lg: big, progress_ms: d.progress_ms || 0, duration_ms: it.duration_ms, device: (d.device || {}).name, fetched_at: Date.now() / 1000, fetched_ms: Date.now(),
           your_plays: ((k) => plays.filter((p) => p.k === k && p.st).length)(songKey(it.name, (it.artists[0] || {}).name)) };
       }).catch(() => {});
     }
-    return nowCache.data;
+    const d = nowCache.data;   // say how old the reading is, so the bar can add it back instead of jumping to a stale spot
+    return d && d.fetched_ms ? { ...d, age_ms: Date.now() - d.fetched_ms } : d;
   };
 
   /* ── ListenBrainz sync (free, no user cap) ──
