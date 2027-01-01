@@ -388,6 +388,12 @@ async function renderLiner(opts = {}) {
   const say = (ix, f) => { const l = ix.map(f); return l.length > 1 ? l.slice(0, -1).join(", ") + " and " + l[l.length - 1] : l[0]; };
   const peakDs = tops(byDay), peakHs = tops(hoursByHour);
   const peakD = peakDs[0];
+  const tieNote = (d, h) => {
+    const n = Math.max(d, h), word = { 2: ["two", "both"], 3: ["three", "all three"] }[n];
+    if (n < 2) return "That's when most of this record was made.";
+    if (d > 1 && h > 1) return `The days tied and the hours tied, so ${d === 2 && h === 2 ? "all four" : "every one"} count.`;
+    return `Those ${word[0]} ${d > 1 ? "days" : "hours"} tied for the most, so ${word[1]} count.`;
+  };
   const seed = "liner" + JSON.stringify(range);
   const titles = [`“${trunc(t1.track_name, 22)}” and Other Songs`, `${fmt(hours)} Hours with ${trunc(a1.artist_name, 18)}`,
                   `Music for ${DAYFULL[peakD].slice(0, -1)} Nights`, `The ${label} Sessions`, `Songs I Couldn't Skip`];
@@ -421,7 +427,7 @@ async function renderLiner(opts = {}) {
         <div class="credit" style="animation-delay:${i * 180}ms"><span>${esc(a.artist_name)}</span><span class="dots"></span><span class="role">${ROLES[i]}</span><small>${fmt(a.plays)} streams</small></div>`).join("")}</div>` },
     { html: `<div class="two"><div>${clockSVG(hoursByHour, seed)}</div><div><div class="p-kicker">Recorded at</div>
         <h2 class="big" style="font-size:clamp(34px,4.6vw,64px)">${say(peakDs, (d) => DAYFULL[d])}, around <em>${say(peakHs, hourLabel)}</em></h2>
-        <div class="say">${peakDs.length + peakHs.length > 2 ? "Those tied for the most, so they all count." : "That's when most of this record was made."}</div>
+        <div class="say">${tieNote(peakDs.length, peakHs.length)}</div>
         ${plats.length ? `<div class="studios">${plats.slice(0, 4).map((p) => `<div class="studio"><span>${esc(p.name)}</span><span class="b"><i style="width:${(p.ms / plats[0].ms) * 100}%"></i></span><span>${Math.round((p.ms / platTot) * 100)}%</span></div>`).join("")}</div>` : ""}
         </div></div>` },
   ];
