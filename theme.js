@@ -34,6 +34,25 @@
     }
     return c;
   }
+  // The Mac app icon: macOS doesn't round or pad custom icons, so a full-bleed square looks like a slab. Shape it here:
+  // "disc" is just the round record, "tile" is the usual rounded square. Both sit inside a transparent margin with a soft shadow.
+  const getShape = () => (read("encoreMacShape") === "tile" ? "tile" : "disc");
+  function macIcon(style = getIcon(), themeId = getTheme(), shape = getShape()) {
+    const N = 1024, c = document.createElement("canvas"); c.width = c.height = N;
+    const x = c.getContext("2d"), [bg] = COLORS[themeId] || COLORS.lime;
+    const path = () => {
+      x.beginPath();
+      if (shape === "disc") { x.arc(N / 2, N / 2, 396, 0, 7); return; }
+      const a = 100, b = 924, r = 185;   // 824 px body, the size macOS uses
+      x.moveTo(a + r, a); x.arcTo(b, a, b, b, r); x.arcTo(b, b, a, b, r); x.arcTo(a, b, a, a, r); x.arcTo(a, a, b, a, r); x.closePath();
+    };
+    x.save(); x.shadowColor = "rgba(0,0,0,.38)"; x.shadowBlur = 30; x.shadowOffsetY = 14; x.fillStyle = bg; path(); x.fill(); x.restore();
+    x.save(); path(); x.clip();
+    if (shape === "disc") x.drawImage(draw(style, themeId, N), 0, 0);
+    else x.drawImage(draw(style, themeId, 824), 100, 100);
+    x.restore();
+    return c.toDataURL("image/png");
+  }
   const iconURL = (style = getIcon(), themeId = getTheme(), size = 192) => draw(style, themeId, size).toDataURL("image/png");
 
   function paintIcons() {
@@ -52,7 +71,8 @@
   };
   const stamp = () => store("encorePrefsAt", String(Math.floor(Date.now() / 1000)));
   window.EncoreTheme = {
-    list: THEMES, icons: ICONS, get: getTheme, getIcon, iconURL,
+    list: THEMES, icons: ICONS, get: getTheme, getIcon, iconURL, macIcon, getShape,
+    setShape(v) { store("encoreMacShape", v === "tile" ? "tile" : "disc"); },
     set(t) { store("encoreTheme", t); stamp(); apply(); },
     setIcon(i) { store("encoreIcon", i); stamp(); paintIcons(); document.dispatchEvent(new CustomEvent("encore:icon", { detail: i })); },
     prefs() { return { theme: getTheme(), icon: getIcon(), at: +read("encorePrefsAt") || 0 }; },
@@ -67,7 +87,7 @@
     },
     download(style = getIcon(), themeId = getTheme()) {
       const a = document.createElement("a");
-      a.href = draw(style, themeId, 1024).toDataURL("image/png"); a.download = `encore-icon-${themeId}-${style}.png`; a.click();
+      a.href = macIcon(style, themeId); a.download = `encore-icon-${themeId}-${style}.png`; a.click();
     },
   };
   document.documentElement.dataset.theme = getTheme();
