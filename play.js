@@ -222,7 +222,7 @@ function rangeLabel(r) {
   return { "1y": "Past Year", "6m": "Past 6 Months", "4w": "Past 4 Weeks" }[r] || r;
 }
 function rangeChips() {
-  const opts = [wrappedRange(), ...P.years.slice().reverse().map((y) => "year:" + y.year), "1y", "6m", "all"];
+  const opts = [wrappedRange(), ...P.years.filter((y) => wrapOpen(y.year)).reverse().map((y) => "year:" + y.year), "1y", "6m", "all"];
   return `<div class="p-ranges">${opts.map((o) => `<button data-prange="${o}" class="${o === P.range ? "on" : ""}">${rangeLabel(o)}</button>`).join("")}</div>`;
 }
 const loading = (msg) => `<div class="p-loading">${vinylHTML(null, "load", "spin")}<div>${esc(msg)}</div></div>`;
@@ -233,8 +233,8 @@ async function openPlay(view = "hub", opts) {
   document.body.style.overflow = "hidden";
   if (!P.years.length) P.years = (await api("/api/years")).years;
   if (!P.range) {
-    const cy = new Date().getFullYear();
-    P.range = P.years.some((y) => y.year === cy) ? "year:" + cy : "all";
+    const open = P.years.filter((y) => wrapOpen(y.year));
+    P.range = open.length ? "year:" + open[open.length - 1].year : "all";
   }
   if (location.hash !== "#play") history.replaceState(null, "", "#play");
   show(view, opts);
@@ -279,6 +279,7 @@ async function renderHub() {
     <h1>Put a <em>record</em> on.</h1>
     <p class="lede">Your listening history, turned into things to flip through, play and share. Pick the period to press, then pull a record from the crate.</p>
     ${rangeChips()}
+    ${wrapOpen(new Date().getFullYear()) ? `<button class="wrap-ready" data-game="box"><b>Your ${new Date().getFullYear()} Wrapped is ready</b><span>The whole year, pressed. Tap to open it.</span></button>` : `<div class="crate-head"><b>Build-up to ${new Date().getFullYear()} Wrapped</b><span>Dec 31</span></div>${wrapLadder()}`}
     ${[["GAME", "Games", "You play these"], ["STORY", "Stories", "Press play and watch"], ["SHARE", "Send it on", "Made to pass around"]].map(([tag, head, note]) => `
     <div class="crate-head"><b>${head}</b><span>${note}</span></div>
     <div class="crate">${GAMES.map((g, i) => [g, i]).filter(([g]) => GAME_TAG[g.id] === tag).map(([g, i]) => `
@@ -287,6 +288,7 @@ async function renderHub() {
         <h3>${g.title}</h3><p>${g.sub}</p>
       </button>`).join("")}</div>`).join("")}
   </div>`;
+  bindLadder(STAGE());
 }
 
 /* ── story engine ── */
@@ -1165,14 +1167,37 @@ function posterSVG({ title, covers, songs, artists, mins, streams, find }) {
     <text x="1016" y="1850" text-anchor="end" font-family="${SERIF}" font-style="italic" font-size="50" fill="${CREAM}">encore</text></svg>`;
 }
 
+// Before Dec 31 a year only has its smaller wraps. This shows the ladder, with the big one counting down.
+function wrapLadder() {
+  const cy = new Date().getFullYear(), left = daysToWrap();
+  const steps = [["day", "Today", "a single"], ["week", "This week", "an EP"], ["month", "This month", "an LP"]];
+  return `<div class="ladder">${steps.map(([k, t, s]) => `<button data-ladder="${k}"><b>${t}</b><span>${s}</span></button>`).join("")}
+    <div class="ladder-end"><b>${cy} Wrapped</b><span>${left ? `opens Dec 31 · ${left} day${left === 1 ? "" : "s"} to go` : "opens tonight"}</span></div></div>`;
+}
+function wrapTeaser() {
+  const cy = new Date().getFullYear();
+  return `<div class="p-empty wrap-teaser"><div class="p-kicker">encore · ${cy}</div><h2>Your ${cy} <em>Wrapped</em> opens on Dec 31.</h2>
+    <p>It covers your whole year, so it waits until the year is done. Until then every day, week and month gets its own small wrap.</p>${wrapLadder()}</div>`;
+}
+function bindLadder(root) {
+  $$("[data-ladder]", root).forEach((b) => (b.onclick = () => {
+    const k = b.dataset.ladder, n = new Date();
+    if (k === "day") show("single");
+    else if (k === "week") show("ep");
+    else show("liner", { range: { from: Math.floor(new Date(n.getFullYear(), n.getMonth(), 1) / 1000), to: Math.floor(Date.now() / 1000) }, label: n.toLocaleDateString(undefined, { month: "long", year: "numeric" }) });
+  }));
+}
+
 async function renderBox(opts = {}) {
   STAGE().innerHTML = loading("Packing your box set…");
-  const year = opts.year || +(String(P.range).match(/^year:(\d+)/) || [])[1] || Math.max(...P.years.map((y) => y.year)), rq = "range=year:" + year;
+  const openYears = P.years.filter((y) => wrapOpen(y.year));
+  if (!openYears.length) { STAGE().innerHTML = wrapTeaser(); bindLadder(STAGE()); return; }
+  const wanted = opts.year || +(String(P.range).match(/^year:(\d+)/) || [])[1], year = openYears.some((y) => y.year === wanted) ? wanted : openYears[openYears.length - 1].year, rq = "range=year:" + year;
   const [ov, tt, ta, al, ins, rel, er, tl] = await settle(() => Promise.all([api(`/api/overview?${rq}`), api(`/api/top?kind=tracks&limit=30&${rq}`), api(`/api/top?kind=artists&limit=6&${rq}`),
     api(`/api/top?kind=albums&limit=40&${rq}`), api(`/api/insights?${rq}`), api("/api/play/releases"), api("/api/play/eras"), api(`/api/timeline?bucket=day&${rq}`)]),
     (d) => [...d[1].items, albumOf(d[3]), ...d[5].months.map((m) => m.top), ...d[6].eras.map((e) => e.anthem)]);
   const c = ov.current, songs = tt.items, t1 = songs[0];
-  const pick = `<div class="p-ranges" style="justify-content:center">${P.years.slice().reverse().map((y) => `<button data-box="${y.year}" class="${y.year === year ? "on" : ""}">${y.year}</button>`).join("")}</div>`;
+  const pick = `<div class="p-ranges" style="justify-content:center">${openYears.slice().reverse().map((y) => `<button data-box="${y.year}" class="${y.year === year ? "on" : ""}">${y.year}</button>`).join("")}</div>`;
   const bindYears = (el) => $$("[data-box]", el).forEach((b) => (b.onclick = () => show("box", { year: +b.dataset.box })));
   if (!t1) { STAGE().innerHTML = `<div class="p-empty">No listening in ${year}.${pick}</div>`; bindYears(STAGE()); return; }
   const from = new Date(year, 0, 1) / 1000, to = new Date(year + 1, 0, 1) / 1000, now = Date.now() / 1000, open = now < to;
