@@ -383,3 +383,4 @@ button.spell { cursor: pointer; } button.spell:disabled { cursor: default; }
 
 .crate-head { display: flex; align-items: baseline; gap: 12px; margin: 34px 0 16px; padding-bottom: 8px; border-bottom: 1px solid rgba(var(--cream-rgb), .14); }
 .crate-head b { font: italic 600 26px var(--display); } .crate-head span { font-size: 13px; color: rgba(var(--cream-rgb), .55); letter-spacing: .04em; }
+@media (max-width: 640px) { .bt-slot .bc.bfield { zoom: .82; } .bt-slot .bc.bfield.empty { min-height: 150px; } .bt-line { height: 14px; } }

@@ -256,18 +256,18 @@ function show(view, opts) {
 
 /* ── hub ── */
 const GAMES = [
-  { id: "box", title: "The Box Set", sub: "Your whole year in one story, with a poster to share." },
-  { id: "mix", title: "Records to Go", sub: "Save an era, a month or your forgotten favourites as a Spotify playlist." },
+  { id: "box", title: "Year in Review", sub: "Your whole year as a story you can watch, with a poster to share." },
+  { id: "mix", title: "Make a Playlist", sub: "Turn an era, a month or your forgotten favourites into a Spotify playlist." },
   { id: "battle", title: "Artist Battler", sub: "Your top artists as cards. Build a deck, cast spells your listening unlocked, duel the crate." },
   { id: "race", title: "Chart Race", sub: "Your top artists climbing through the year. Save it as a video." },
-  { id: "rel", title: "New Releases", sub: "A Single every day, an EP every week, an LP every month, and On this day." },
-  { id: "liner", title: "Liner Notes", sub: "Your listening for the period, pressed to vinyl, track by track." },
-  { id: "disco", title: "Discography", sub: "Every era of your listening history, shelved as albums." },
+  { id: "rel", title: "Singles, EPs & LPs", sub: "Each day pressed as a single, each week as an EP, each month as an LP, plus what you played on this day." },
+  { id: "liner", title: "Period Recap", sub: "Your top songs and artists for the period, pressed to vinyl one track at a time." },
+  { id: "disco", title: "Your Eras", sub: "Each phase of your listening history, shelved as an album." },
   { id: "h2h", title: "Head to Head", sub: "Two songs, one crossfader. Which got more of your ears?" },
   { id: "tm", title: "Time Machine", sub: "Drop the needle on the day you first heard it." },
   { id: "card", title: "Listener Card", sub: "Your collectible card: archetype, rarity, signature move." },
-  { id: "ug", title: "Underground Index", sub: "How deep do your crates go? Your favourites, measured against everyone else's." },
-  { id: "duet", title: "Split Single", sub: "Send a friend your listening code. See how your taste lines up." },
+  { id: "ug", title: "How Mainstream Are You?", sub: "Your favourite artists measured against how many people listen to them." },
+  { id: "duet", title: "Taste Match", sub: "Send a friend your code and see how closely your taste lines up." },
 ];
 async function renderHub() {
   const mine = uniq((await api(`/api/top?kind=tracks&limit=40&${rangeQS(P.range)}`)).items.map(big));
@@ -441,7 +441,7 @@ async function renderDisco() {
   const total = eras.reduce((s, e) => s + (e.to - e.from), 0);
   const yrs = (e) => { const a = MONTH(e.from), b = MONTH(e.to - 1); return a === b ? a : `${a} – ${b}`; };
   STAGE().innerHTML = `<div class="disco">
-    <div class="p-kicker">Discography</div><h1>${eras.length} eras of you</h1>
+    <div class="p-kicker">Your Eras</div><h1>${eras.length} eras of you</h1>
     <p class="say" style="color:rgba(${CRGB},.6);margin:0">Each record is a stretch of time defined by the artist you leaned on hardest compared with your usual mix.</p>
     <div class="shelf" id="shelf">${eras.map((e, i) => `
       <button class="sleeve" data-era="${i}"><div class="sl">${vinylHTML(e.anthem && e.anthem.image, e.artist)}${coverSVG("era" + e.artist + e.from, { title: e.title, imgs: [big(e.anthem)], subtitle: new Date(e.from * 1000).getFullYear() + " · " + e.season })}</div>
@@ -456,7 +456,7 @@ async function renderDisco() {
       <div class="say">You played <b>${esc(e.artist)}</b> ${fmt(e.lead_plays)} times${e.lift >= 1.5 ? `, <b>${e.lift >= 10 ? fmt(e.lift) : e.lift.toFixed(1)}×</b> your usual amount` : `, ${Math.round(e.share * 100)}% of everything`}.${e.anthem ? ` The anthem: <b>${esc(e.anthem.track_name)}</b>.` : ""}</div>
       <div class="era-stats"><div><b>${fmt(e.plays)}</b><span>streams</span></div><div><b>${fmt(e.ms / 3.6e6)}</b><span>hours</span></div><div><b>${e.artists.length}</b><span>main artists</span></div></div>
       <div class="say" style="font-size:14px">Also on this record: ${e.artists.filter((a) => a.artist_name !== e.artist).map((a) => esc(a.artist_name)).join(", ") || "nobody else"}.</div>
-      <div class="p-actions"><button class="p-cta" data-press="${i}">▶ Play this era as Liner Notes</button></div>
+      <div class="p-actions"><button class="p-cta" data-press="${i}">▶ Play this era as a recap</button></div>
     </div><div><div class="p-kicker" style="margin-bottom:8px">Defining tracks</div>${e.tracks.map((t, k) => `
       <div class="p-row"><span class="n">${k + 1}</span>${art(t.image, t.track_name)}<div style="min-width:0;text-align:left"><div class="t1">${esc(t.track_name)}</div><div class="t2">${esc(t.artist_name)}</div></div><span class="t2">${fmt(t.plays)}</span></div>`).join("")}
     </div></div>`;
@@ -749,7 +749,7 @@ async function renderRel() {
       <p>${top.track_name ? esc(trunc(top.track_name, 30)) : ""}</p></button>`;
   };
   STAGE().innerHTML = `<div class="disco rel">
-    <div class="p-kicker">New releases</div><h1>Fresh off the press.</h1>
+    <div class="p-kicker">Singles, EPs & LPs</div><h1>Your listening, released.</h1>
     <p class="say" style="color:rgba(${CRGB},.6);margin:0 0 26px">Every day you listen gets pressed as a Single, every week as an EP, every month as an LP.</p>
     <div class="featured">
       ${day0 ? `<button class="feat" data-rel="day" data-date="${day0.date}"><div class="feat-art">${singleSVG("day" + day0.date, { date: day0.label, a: (day0.top || {}).track_name || "", artist: (day0.top || {}).artist_name || "", img: big(day0.top) })}</div>
@@ -964,7 +964,7 @@ async function renderDuet(opts = {}) {
   if (opts.code) { try { them = await unpackCode(opts.code); } catch { them = null; } }
   if (opts.code && !them) { STAGE().innerHTML = `<div class="p-empty">That listening code didn't come through in one piece. Ask your friend to send it again.</div>`; return; }
   if (them && !hasData) {
-    STAGE().innerHTML = `<div class="game" style="padding-top:6vh"><div class="p-kicker">Split Single</div><h1>${esc(them.n)} sent you their side.</h1>
+    STAGE().innerHTML = `<div class="game" style="padding-top:6vh"><div class="p-kicker">Taste Match</div><h1>${esc(them.n)} sent you their side.</h1>
       <p class="sub2" style="font-size:17px">${esc(them.n)} is a <b>${esc(them.p || "listener")}</b> with ${fmt(them.h)} hours played. Top artists: ${them.a.slice(0, 5).map(([n]) => esc(n)).join(", ")}.</p>
       <p class="sub2">Add your own Spotify listening to press your side and see how in sync you are.</p>
       <div class="p-actions" style="justify-content:center"><button class="p-cta" id="duetImport">Add my Spotify data</button><button class="p-cta ghost" data-game="hub">Look around first</button></div></div>`;
@@ -975,7 +975,7 @@ async function renderDuet(opts = {}) {
   const me = await mySummary();
   const code = await packCode(me), link = base + "#duet=" + code;
   if (!them) {
-    STAGE().innerHTML = `<div class="game" style="padding-top:4vh"><div class="p-kicker">Split Single</div><h1>Press a record for two.</h1>
+    STAGE().innerHTML = `<div class="game" style="padding-top:4vh"><div class="p-kicker">Taste Match</div><h1>Press a record for two.</h1>
       <p class="sub2" style="font-size:17px;max-width:620px;margin:0 auto 26px">Send a friend your listening code. When they open it with their own listening loaded, you both get a two-sided record of how your taste lines up.</p>
       <div class="duet-code"><input readonly value="${esc(link)}" id="duetLink"><button class="p-cta" id="duetShare">${navigator.share ? "Share link" : "Copy link"}</button></div>
       <p class="sub2" style="font-size:13px;margin-top:14px">Includes your name, top ${me.a.length} artists, top ${me.t.length} songs and listener traits. No history, no timestamps, nothing else.</p>
@@ -994,7 +994,7 @@ async function renderDuet(opts = {}) {
   downloads.duet = [svg, 1200, 1200, `encore-split-single-${trunc(them.n, 20).replace(/\W+/g, "-")}.png`];
   localStorage.removeItem("encorePendingDuet");
   STAGE().innerHTML = `<div class="lc-wrap duet-result"><div class="duet-svg">${svg}</div>
-    <div class="lc-info"><div class="p-kicker">Split Single · you × ${esc(them.n)}</div><h1>${c.score}% in sync</h1>
+    <div class="lc-info"><div class="p-kicker">Taste Match · you × ${esc(them.n)}</div><h1>${c.score}% in sync</h1>
       <div class="say" style="color:rgba(${CRGB},.75);font-size:17px"><i class="serif">${esc(c.label)}.</i> ${c.both.length ? `You both lean on <b>${c.both.slice(0, 3).map(esc).join("</b>, <b>")}</b>.` : "Not a single artist in common. Wild."}</div>
       ${c.shared.length ? `<div class="say" style="margin-top:12px;color:rgba(${CRGB},.75)">Your shared anthem${c.shared.length > 1 ? "s" : ""}: ${c.shared.slice(0, 3).map(([n, a]) => `<b>${esc(n)}</b> (${esc(a)})`).join(", ")}.</div>` : ""}
       <div class="duet-cols">
@@ -1121,7 +1121,7 @@ async function renderUG() {
   downloads.ug = [svg, 1200, 1200, `encore-underground-index-${label}.png`.replace(/\s+/g, "-")];
   setTimeout(() => Snd.reveal("ug" + c.index), 150);
   STAGE().innerHTML = `<div class="lc-wrap"><div class="duet-svg">${svg}</div><div class="lc-info">
-    <div class="p-kicker">Underground Index · ${esc(label)}</div><h1>${c.index}<span style="font-size:.45em;opacity:.5"> / 100</span></h1>
+    <div class="p-kicker">How mainstream · ${esc(label)}</div><h1>${c.index}<span style="font-size:.45em;opacity:.5"> / 100</span></h1>
     <div class="say" style="color:rgba(${CRGB},.75);font-size:17px"><i class="serif">${esc(name)}.</i> ${esc(line)}</div>
     <div class="ug-list">${artists.filter((a) => a.found).slice(0, 12).map((a) => `<div class="axis-row"><span title="${esc(a.artist_name)}">${esc(trunc(a.artist_name, 16))}</span><span class="b"><i style="width:${Math.max(3, ugScore(a.users) * 100)}%"></i></span><span>${a.users >= 1000 ? fmt(a.users / 1000) + "k" : fmt(a.users)}</span></div>`).join("")}</div>
     <p class="sub2" style="font-size:12.5px;margin:6px 0 0;text-align:left">Your most-played artists. Longer bars are more underground; numbers are their listeners on ListenBrainz. ${c.unknown ? `${c.unknown} of your top artists aren't in MusicBrainz at all, which usually means very small, so they count as deep underground. ` : ""}Popularity is measured among ListenBrainz's listeners, who lean towards indie and rock, so rap and pop artists can look smaller there than they are.</p>
