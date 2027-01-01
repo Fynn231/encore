@@ -542,6 +542,7 @@ async function loadOffline() {
   const el = $("#offline");
   if (offForm) return;   // don't redraw over something being typed
   const { sessions } = await api("/api/offline"), since = offStart();
+  el.classList.toggle("active", !!since);   // while a session is running the card rides up to the top, under the now-playing hero
   const back = since && S.now && S.now.playing && S.now.track_name;
   el.innerHTML = `<div class="off-bar"><div><b>${back ? "Looks like you're back online" : since ? `Offline since ${at(since)}` : "Listening offline?"}</b>
       <p class="sub">${back ? `Spotify sees you playing “${esc(S.now.track_name)}” right now. Tap “I'm back” to close the offline session (started ${esc(at(since))}).`
