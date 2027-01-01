@@ -55,6 +55,33 @@ function btRecord(win) {
   if (win !== undefined) localStorage.setItem(BT_KEY, JSON.stringify(r)); return r;
 }
 
+
+/* ── friend duels: a deck travels as a link (#battle=…). They fight your deck, steered by the crate's brain, and you can send yours back. ── */
+const btLink = async () => {
+  const mine = BT.deck.map((id) => BT.cards.find((c) => c.id === id)), base = MODE === "local" ? location.origin + location.pathname.replace(/index\.html$/, "") : (window.ENCORE_CONFIG || {}).publicUrl || location.origin + "/";
+  const code = await packCode({ v: 1, n: userName(), c: mine.map((c) => [c.name, c.image || "", c.atk, c.def, c.type, c.rank, c.plays, c.tracks]), s: BT.spells.filter((x) => x.ok).map((x) => x.id) });
+  return base + "#battle=" + code;
+};
+// A link is untrusted input: rebuild every card from clamped, checked fields and re-price the deck, so a hand-edited link can't bring in a broken deck.
+function btCheck(o) {
+  if (!o || o.v !== 1 || !Array.isArray(o.c) || o.c.length !== 5) throw new Error("shape");
+  const int = (x, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+x) || lo));
+  const cards = o.c.map((r, i) => {
+    const rank = int(r[5], 1, 999), rar = BT_RARITY.find((x) => rank <= x[3]);
+    return { id: "f" + i, name: String(r[0] || "Unknown").slice(0, 60), image: /^https:\/\/[a-z0-9.-]*scdn\.co\//.test(String(r[1])) ? String(r[1]).slice(0, 300) : null, atk: int(r[2], 1, 99), def: int(r[3], 1, 99),
+      type: BT_TYPES[r[4]] ? r[4] : "wild", rank, plays: int(r[6], 0, 1e7), tracks: int(r[7], 1, 1e6), rar: rar[0], rarName: rar[1], cost: rar[2] };
+  });
+  if (cards.reduce((n, c) => n + c.cost, 0) > BT_BUDGET) throw new Error("budget");
+  return { name: String(o.n || "A friend").replace(/[<>]/g, "").slice(0, 30) || "A friend", cards, spells: (Array.isArray(o.s) ? o.s : []).filter((x) => typeof x === "string").slice(0, 5) };
+}
+const btFriends = () => JSON.parse(localStorage.getItem("encoreBattleF") || "{}");
+function btFriendRecord(name, win) {
+  const all = btFriends(), r = all[name] || { w: 0, l: 0 };
+  if (win === true) r.w++; else if (win === false) r.l++;
+  if (win !== undefined) { all[name] = r; localStorage.setItem("encoreBattleF", JSON.stringify(all)); }
+  return r;
+}
+
 function btCard(c, { mini = false, cls = "", attrs = "" } = {}) {
   const t = BT_TYPES[c.type][0];
   return `<div class="bc ${c.rar} t-${c.type} ${mini ? "mini" : ""} ${cls}" ${attrs}>
@@ -64,8 +91,10 @@ function btCard(c, { mini = false, cls = "", attrs = "" } = {}) {
     <div class="bc-rar">${c.rarName} · #${c.rank}</div></div>`;
 }
 
-async function renderBattle() {
+async function renderBattle(opts = {}) {
   STAGE().innerHTML = loading("Shuffling your crate…");
+  BT.friend = null;
+  if (opts.code) { try { BT.friend = btCheck(await unpackRaw(opts.code)); } catch { toast("That deck link didn't come through. Ask them to send it again."); } }
   const [ar, ov, clock] = await Promise.all([api("/api/top?kind=artists&limit=40&range=all"), api("/api/overview?range=all"), api("/api/clock?range=all")]);
   if (P.view !== "battle") return;
   BT.cards = btCards(ar.items);
@@ -76,15 +105,18 @@ async function renderBattle() {
 }
 
 function btDeckScreen() {
-  const spent = btCost(BT.deck), ok = BT.deck.length === 5 && spent <= BT_BUDGET, rec = btRecord();
-  STAGE().innerHTML = `<div class="game bt"><div class="p-kicker">Artist Battler · ${rec.w}W ${rec.l}L</div><h1>Build your deck.</h1>
-    <p class="sub2">Pick 5 of your artists. Bigger names cost more, and you have <b>${BT_BUDGET}</b> to spend. ATK comes from how much you play them, DEF from how many of their songs you know.</p>
+  const spent = btCost(BT.deck), ok = BT.deck.length === 5 && spent <= BT_BUDGET, rec = btRecord(), F = BT.friend;
+  STAGE().innerHTML = `<div class="game bt"><div class="p-kicker">Artist Battler · ${rec.w}W ${rec.l}L</div><h1>${F ? `${esc(F.name)} challenged you.` : "Build your deck."}</h1>
+    ${F ? `<p class="sub2">This is their deck. It plays the way the crate does. Build yours, beat it, and send yours back.</p><div class="bt-slots">${F.cards.map((c) => btCard(c, { mini: true })).join("")}</div><div class="p-kicker" style="margin-top:22px">Your deck</div>`
+    : `<p class="sub2">Pick 5 of your artists. Bigger names cost more, and you have <b>${BT_BUDGET}</b> to spend. ATK comes from how much you play them, DEF from how many of their songs you know.</p>`}
     <div class="bt-slots">${Array.from({ length: 5 }, (_, i) => { const c = BT.cards.find((x) => x.id === BT.deck[i]); return c ? btCard(c, { mini: true, attrs: `data-rm="${c.id}"` }) : `<div class="bc empty mini">empty</div>`; }).join("")}</div>
     <div class="bt-bar"><div class="bt-budget ${spent > BT_BUDGET ? "over" : ""}"><i style="width:${Math.min(100, (spent / BT_BUDGET) * 100)}%"></i></div><span>${spent} / ${BT_BUDGET} budget</span>
       <button class="p-cta ghost" id="btAuto">Auto-build</button></div>
-    <div class="bt-spells"><div class="p-kicker">Spell cards from your listening</div>${BT.spells.map((s) => `<div class="spell ${s.ok ? "" : "locked"}"><b>${s.name}</b><span>${s.ok ? s.text : "Locked: " + s.need}</span></div>`).join("")}</div>
-    <div class="bt-diff">${Object.entries(BT_DIFF).map(([k, [n]]) => `<button class="p-cta ${BT.diff === k ? "" : "ghost"}" data-diff="${k}">${n}</button>`).join("")}</div>
-    <div class="p-actions" style="justify-content:center"><button class="p-cta" id="btGo" ${ok ? "" : "disabled"}>⚔ Start the duel</button><button class="p-cta ghost" data-game="hub">Back to the crate</button></div>
+    <div class="bt-spells"><div class="p-kicker">Spell cards from your listening</div>${BT.spells.map((sp) => `<div class="spell ${sp.ok ? "" : "locked"}"><b>${sp.name}</b><span>${sp.ok ? sp.text : "Locked: " + sp.need}</span></div>`).join("")}</div>
+    ${F ? "" : `<div class="bt-diff">${Object.entries(BT_DIFF).map(([k, [n]]) => `<button class="p-cta ${BT.diff === k ? "" : "ghost"}" data-diff="${k}">${n}</button>`).join("")}</div>`}
+    <div class="p-actions" style="justify-content:center"><button class="p-cta" id="btGo" ${ok ? "" : "disabled"}>⚔ ${F ? `Fight ${esc(F.name)}` : "Start the duel"}</button>
+      <button class="p-cta ghost" id="btShare" ${ok ? "" : "disabled"}>${F ? "Send them my deck" : "Challenge a friend"}</button><button class="p-cta ghost" data-game="hub">Back to the crate</button></div>
+    ${Object.keys(btFriends()).length ? `<p class="sub2" style="margin-top:14px;font-size:13px">Against friends: ${Object.entries(btFriends()).map(([n, r]) => `${esc(n)} ${r.w}–${r.l}`).join(" · ")}</p>` : ""}
     <div class="p-kicker" style="margin-top:34px">Your collection · tap to add</div>
     <div class="bt-grid">${BT.cards.map((c) => btCard(c, { mini: true, cls: BT.deck.includes(c.id) ? "picked" : "", attrs: `data-add="${c.id}"` })).join("")}</div></div>`;
   $$("[data-add]").forEach((el) => (el.onclick = () => {
@@ -96,15 +128,28 @@ function btDeckScreen() {
   $$("[data-diff]").forEach((el) => (el.onclick = () => { BT.diff = el.dataset.diff; const y = STAGE().scrollTop; btDeckScreen(); STAGE().scrollTop = y; }));
   $("#btAuto").onclick = () => { BT.deck = btAutoDeck(); btDeckScreen(); };
   $("#btGo").onclick = btStart;
+  $("#btShare").onclick = btShare;
+}
+async function btShare() {
+  const link = await btLink(), text = `Fight my deck in encore: ${link}`;
+  try { if (navigator.share) { await navigator.share({ title: "encore card battle", text: "Fight my deck in encore", url: link }); return; } } catch { /* cancelled: fall through to copying */ }
+  try { await navigator.clipboard.writeText(text); toast("Deck link copied. Send it to a friend."); } catch { prompt("Copy this link and send it to a friend:", link); }
 }
 
 function btStart() {
-  const mult = BT_DIFF[BT.diff][1], yours = BT.deck.map((id) => BT.cards.find((c) => c.id === id));
-  // the crate fights back with artists you don't have in your deck, built within the same budget
-  const rest = BT.cards.filter((c) => !BT.deck.includes(c.id)), foes = btAutoDeck(rest.length >= 8 ? [...rest].sort(() => Math.random() - .5).slice(0, 16) : BT.cards, BT_BUDGET, rest.length >= 8 ? [] : BT.deck);   // a different crate hand each time
-  const shuffled = [...foes].sort(() => Math.random() - .5).map((id) => ({ ...BT.cards.find((c) => c.id === id), atk: Math.round(BT.cards.find((c) => c.id === id).atk * mult), def: Math.round(BT.cards.find((c) => c.id === id).def * mult) }));
-  const spellRounds = new Set(BT.diff === "easy" ? [] : [...[0, 1, 2, 3, 4].sort(() => Math.random() - .5)].slice(0, BT.diff === "hard" ? 2 : 1));
-  BT.g = { you: { lp: BT_LP, hand: yours.slice() }, cpu: { lp: BT_LP, hand: shuffled }, round: 0, left: new Set(BT.spells.filter((s) => s.ok).map((s) => s.id)), armed: null, spellRounds, phase: "pick", incoming: null, note: "" };
+  const F = BT.friend, yours = BT.deck.map((id) => BT.cards.find((c) => c.id === id));
+  let foeHand, rounds;
+  if (F) {   // their deck exactly as they built it; a friend with more spells unlocked casts more
+    foeHand = F.cards.map((c) => ({ ...c })); rounds = F.spells.length >= 3 ? 2 : F.spells.length ? 1 : 0;
+  } else {   // the crate fights back with artists you don't have in your deck, built within the same budget
+    const mult = BT_DIFF[BT.diff][1], rest = BT.cards.filter((c) => !BT.deck.includes(c.id));
+    const foes = btAutoDeck(rest.length >= 8 ? [...rest].sort(() => Math.random() - .5).slice(0, 16) : BT.cards, BT_BUDGET, rest.length >= 8 ? [] : BT.deck);   // a different crate hand each time
+    foeHand = foes.map((id) => { const c = BT.cards.find((x) => x.id === id); return { ...c, atk: Math.round(c.atk * mult), def: Math.round(c.def * mult) }; });
+    rounds = BT.diff === "easy" ? 0 : BT.diff === "hard" ? 2 : 1;
+  }
+  foeHand.sort(() => Math.random() - .5);
+  const spellRounds = new Set([0, 1, 2, 3, 4].sort(() => Math.random() - .5).slice(0, rounds));
+  BT.g = { you: { lp: BT_LP, hand: yours.slice() }, cpu: { lp: BT_LP, hand: foeHand }, foe: F ? F.name : "The crate", round: 0, left: new Set(BT.spells.filter((x) => x.ok).map((x) => x.id)), armed: null, spellRounds, phase: "pick", incoming: null };
   Snd.needle(); btRound();
 }
 const btBeats = (a, b) => BT_TYPES[a.type][1] === b.type;
@@ -115,31 +160,63 @@ function btRound() {
   if (g.you.lp <= 0 || g.cpu.lp <= 0 || g.round >= 5) return btEnd();
   g.phase = "pick"; g.armed = null;
   if (cpuAttacks) {
-    const hand = g.cpu.hand, strong = [...hand].sort((a, b) => b.atk - a.atk);
-    g.incoming = BT.diff === "easy" ? hand[Math.floor(Math.random() * hand.length)] : BT.diff === "normal" ? strong[Math.floor(Math.random() * Math.min(2, strong.length))] : strong[0];
+    const hand = g.cpu.hand, strong = [...hand].sort((a, b) => b.atk - a.atk), level = BT.friend ? "normal" : BT.diff;
+    g.incoming = level === "easy" ? hand[Math.floor(Math.random() * hand.length)] : level === "normal" ? strong[Math.floor(Math.random() * Math.min(2, strong.length))] : strong[0];
     g.cpu.hand = hand.filter((c) => c !== g.incoming);
   } else g.incoming = null;
   btDraw();
 }
+
+// the battlefield: the crate holds the far ground, you hold the near; each side has a wall of ten segments, one per 10 LP
+const btWall = (lp) => Array.from({ length: 10 }, (_, i) => `<i class="${lp > i * 10 ? "" : "off"}" ${lp > i * 10 && lp < (i + 1) * 10 ? `style="opacity:${(0.35 + 0.65 * ((lp - i * 10) / 10)).toFixed(2)}"` : ""}></i>`).join("");
+const btBase = (side, name, lp) => `<div class="bt-base ${side}" data-base="${side}"><div class="bt-bname">${esc(name)}</div><div class="bt-wall">${btWall(lp)}</div><b>${Math.max(0, Math.round(lp))}</b></div>`;
 function btDraw(result) {
-  const g = BT.g, cpuAttacks = g.round % 2 === 0, lp = (x, who) => `<div class="bt-lp"><span>${who}</span><div><i style="width:${Math.max(0, x.lp)}%"></i></div><b>${Math.max(0, Math.round(x.lp))}</b></div>`;
-  const spells = BT.spells.filter((s) => s.ok).map((s) => `<button class="spell ${g.left.has(s.id) ? "" : "spent"} ${g.armed === s.id ? "armed" : ""}" data-spell="${s.id}" ${!g.left.has(s.id) || g.phase !== "pick" ? "disabled" : ""}><b>${s.name}</b><span>${s.text}</span></button>`).join("");
+  const g = BT.g, cpuAttacks = g.round % 2 === 0, shown = result ? result.before : { you: g.you.lp, cpu: g.cpu.lp };
+  const spells = BT.spells.filter((x) => x.ok).map((x) => `<button class="spell ${g.left.has(x.id) ? "" : "spent"} ${g.armed === x.id ? "armed" : ""}" data-spell="${x.id}" ${!g.left.has(x.id) || g.phase !== "pick" ? "disabled" : ""}><b>${x.name}</b><span>${x.text}</span></button>`).join("");
   const mine = g.you.hand.map((c) => btCard(c, { mini: true, cls: g.phase === "pick" ? "playable" : "", attrs: `data-play="${c.id}"` })).join("");
-  STAGE().innerHTML = `<div class="game bt"><div class="p-kicker">Round ${Math.min(5, g.round + 1)} of 5 · ${cpuAttacks ? "the crate attacks" : "you attack"}</div>
-    ${lp(g.cpu, "The crate")}
-    <div class="bt-arena">
-      <div class="bt-slot">${result ? btCard(result.cpuCard, { cls: result.cpuWon ? "won" : "" }) : cpuAttacks && g.incoming ? btCard(g.incoming, { cls: "glow" }) : `<div class="bc empty">?</div>`}<small>${cpuAttacks ? "ATTACKING" : "DEFENDING"}</small></div>
-      <div class="bt-vs">${result ? "" : "vs"}</div>
-      <div class="bt-slot">${result ? btCard(result.youCard, { cls: result.youWon ? "won" : "" }) : `<div class="bc empty">${cpuAttacks ? "Choose a defender" : "Choose an attacker"}</div>`}<small>${cpuAttacks ? "YOU DEFEND" : "YOU ATTACK"}</small></div>
-    </div>
-    <div class="bt-say" id="btSay">${result ? result.text : cpuAttacks ? `They play <b>${esc(g.incoming.name)}</b> (ATK ${g.incoming.atk}, ${BT_TYPES[g.incoming.type][0]}). Pick who stands in front of it. Every card is used once.` : "Pick the artist you'll attack with. The crate answers after you choose."}</div>
-    ${result ? `<div class="p-actions" style="justify-content:center"><button class="p-cta" id="btNext">${g.round >= 4 || g.you.lp <= 0 || g.cpu.lp <= 0 ? "See the result" : "Next round"}</button></div>` : ""}
-    ${lp(g.you, "You")}
+  const last = g.round >= 4 || g.you.lp <= 0 || g.cpu.lp <= 0;
+  STAGE().innerHTML = `<div class="game bt"><div class="p-kicker">Round ${Math.min(5, g.round + 1)} of 5 · ${cpuAttacks ? `${esc(g.foe)} attacks` : "you attack"}</div>
+    <div class="bt-field" id="btField"><div class="bt-sky"></div><div class="bt-ridge"></div><div class="bt-ground"></div><div class="bt-fog"></div>
+      <div class="bt-side far">${btBase("cpu", g.foe, shown.cpu)}
+        <div class="bt-slot cpu">${result ? btCard(result.cpuCard, { cls: "bfield" + (result.cpuWon ? " won" : " lost") }) : cpuAttacks && g.incoming ? btCard(g.incoming, { cls: "bfield glow" }) : `<div class="bc empty bfield">?</div>`}<small>${cpuAttacks ? "ATTACKING" : "DEFENDING"}</small></div></div>
+      <div class="bt-line"><span>${result ? "" : "VS"}</span></div>
+      <div class="bt-side near"><div class="bt-slot you">${result ? btCard(result.youCard, { cls: "bfield" + (result.youWon ? " won" : " lost") }) : `<div class="bc empty bfield">${cpuAttacks ? "Choose a defender" : "Choose an attacker"}</div>`}<small>${cpuAttacks ? "YOU DEFEND" : "YOU ATTACK"}</small></div>
+        ${btBase("you", "You", shown.you)}</div></div>
+    <div class="bt-say" id="btSay">${result ? result.text : cpuAttacks ? `${esc(g.foe)} plays <b>${esc(g.incoming.name)}</b> (ATK ${g.incoming.atk}, ${BT_TYPES[g.incoming.type][0]}). Pick who stands in front of it. Every card is used once.` : "Pick the artist you'll attack with. They answer after you choose."}</div>
+    ${result ? `<div class="p-actions" style="justify-content:center"><button class="p-cta" id="btNext">${last ? "See the result" : "Next round"}</button></div>` : ""}
     ${spells ? `<div class="bt-spellbar"><div class="p-kicker">Spell · arm one, then play a card</div>${spells}</div>` : ""}
-    <div class="bt-hand">${mine}</div></div>`;
+    <div class="bt-tray"><div class="bt-hand">${mine}</div></div></div>`;
   $$("[data-play]").forEach((el) => (el.onclick = () => btPlay(el.dataset.play)));
   $$("[data-spell]").forEach((el) => (el.onclick = () => { g.armed = g.armed === el.dataset.spell ? null : el.dataset.spell; Snd.tick(); btDraw(); }));
   const n = $("#btNext"); if (n) n.onclick = () => { g.round++; btRound(); };
+  if (result) btClash(result);
+}
+
+// the clash: the attacker charges across the field, the hit lands, the wall loses its segments and a number flies off it
+function btClash(r) {
+  const g = BT.g, f = $("#btField"), cpuC = $(".bt-slot.cpu .bc", f), youC = $(".bt-slot.you .bc", f), att = r.cpuAttacks ? cpuC : youC, dfn = r.cpuAttacks ? youC : cpuC;
+  const settle = () => {
+    for (const [side, lp] of [["cpu", g.cpu.lp], ["you", g.you.lp]]) {
+      const el = $(`[data-base="${side}"]`, f); if (!el) continue;
+      $(".bt-wall", el).innerHTML = btWall(lp); $("b", el).textContent = Math.max(0, Math.round(lp));
+    }
+  };
+  if (!att || !dfn || matchMedia("(prefers-reduced-motion: reduce)").matches) { settle(); return; }
+  const a = att.getBoundingClientRect(), d = dfn.getBoundingClientRect(), dy = (d.top - a.top) * .62, dir = r.cpuAttacks ? 1 : -1;
+  att.style.zIndex = 5;
+  att.animate([{ transform: "none" }, { transform: `translateY(${dy * .06}px) scale(1.02)`, offset: .18 }, { transform: `translateY(${dy}px) scale(1.14)`, offset: .5 },
+    { transform: r.hit ? `translateY(${dy * .94}px) scale(1.12)` : `translateY(${dy * .5}px) rotate(${dir * 7}deg) scale(1.02)`, offset: .62 }, { transform: "none" }], { duration: 1150, easing: "cubic-bezier(.3,.7,.3,1)" });
+  setTimeout(() => {   // impact
+    const fr = f.getBoundingClientRect(), x = d.left + d.width / 2 - fr.left, y = (a.top + dy + d.top) / 2 + (a.height / 2) - fr.top;
+    const fx = document.createElement("div"); fx.className = "bt-burst " + (r.hit ? "hit" : "miss"); fx.style.left = x + "px"; fx.style.top = (r.hit ? d.top + d.height / 2 - fr.top : y) + "px"; f.appendChild(fx); setTimeout(() => fx.remove(), 900);
+    f.animate([{ transform: "translate(0,0)" }, { transform: "translate(-5px,3px)" }, { transform: "translate(5px,-3px)" }, { transform: "translate(-3px,-2px)" }, { transform: "none" }], { duration: r.hit ? 360 : 220 });
+    (r.hit ? dfn : att).animate([{ filter: "none" }, { filter: "brightness(2.4) saturate(.4)" }, { filter: "none" }], { duration: 420 });
+    Snd.needle();
+    const victim = r.hit ? (r.cpuAttacks ? "you" : "cpu") : (r.cpuAttacks ? "cpu" : "you"), amount = r.hit ? r.dmg : r.recoil, base = $(`[data-base="${victim}"]`, f);
+    if (base && amount) { const n = document.createElement("div"); n.className = "bt-dmg"; n.textContent = "-" + amount; base.appendChild(n); setTimeout(() => n.remove(), 1300); }
+    if (r.heal) { const b2 = $('[data-base="you"]', f), n = document.createElement("div"); n.className = "bt-dmg heal"; n.textContent = "+" + r.heal; b2 && b2.appendChild(n); setTimeout(() => n.remove(), 1300); }
+    settle();
+  }, 560);
 }
 
 function btPlay(id) {
@@ -152,7 +229,7 @@ function btPlay(id) {
   if (cpuAttacks) cpuCard = g.incoming;
   else {   // the crate answers: the cheapest card that holds, or else sacrifices its weakest
     const hand = g.cpu.hand;
-    if (BT.diff === "easy") cpuCard = hand[Math.floor(Math.random() * hand.length)];
+    if (!BT.friend && BT.diff === "easy") cpuCard = hand[Math.floor(Math.random() * hand.length)];
     else {
       const holds = hand.filter((c) => c.def >= card.atk * btMul(card, c)).sort((a, b) => a.def - b.def);
       cpuCard = holds[0] || [...hand].sort((a, b) => btVal(a) - btVal(b))[0];
@@ -168,24 +245,37 @@ function btPlay(id) {
     if (spell.heal) heal = spell.heal;
     note.push(!(youAtt ? spell.atk : spell.def) && !spell.heal ? `${spell.name} does nothing when you're ${youAtt ? "attacking" : "defending"}.` : `${spell.name}: ${spell.text}`);
   } else if (spell) note.push(`${spell.name} fizzled: ${card.name} doesn't qualify.`);
-  if (g.spellRounds.has(g.round)) { if (cpuAttacks) am *= 1.25; else dm *= 1.25; note.push("The crate casts a spell: ×1.25"); }
+  if (g.spellRounds.has(g.round)) { if (cpuAttacks) am *= 1.25; else dm *= 1.25; note.push(`${g.foe} casts a spell: ×1.25`); }
   const atk = Math.round(att.atk * am), def = Math.round(dfn.def * dm), hit = atk > def;
   const dmg = hit ? Math.round((atk - def) * .6 + 6) : 0, recoil = hit ? 0 : Math.round((def - atk) * .25 + 2);
-  const attSide = cpuAttacks ? g.cpu : g.you, defSide = cpuAttacks ? g.you : g.cpu;
+  const before = { you: g.you.lp, cpu: g.cpu.lp }, attSide = cpuAttacks ? g.cpu : g.you, defSide = cpuAttacks ? g.you : g.cpu;
   if (hit) defSide.lp -= dmg; else attSide.lp -= recoil;
   if (heal) g.you.lp = Math.min(BT_LP, g.you.lp + heal);
   const youWon = youAtt ? hit : !hit, text = `<b>${esc(att.name)}</b> attacks with <b>${atk}</b> into <b>${esc(dfn.name)}</b>'s <b>${def}</b>. ${hit ? `It lands for <b>${dmg}</b> damage.` : `It bounces and costs them <b>${recoil}</b>.`}${heal ? ` You recover ${heal} LP.` : ""}${note.length ? `<small>${note.map(esc).join(" · ")}</small>` : ""}`;
   youWon ? Snd.win() : Snd.miss();
-  btDraw({ youCard: card, cpuCard, youWon, cpuWon: !youWon, text });
+  btDraw({ youCard: card, cpuCard, youWon, cpuWon: !youWon, text, cpuAttacks, hit, dmg, recoil, heal, before });
 }
 
+
 function btEnd() {
-  const g = BT.g, diff = g.you.lp - g.cpu.lp, win = diff > 0, draw = diff === 0;
-  if (!draw) btRecord(win); const rec = btRecord();
+  const g = BT.g, F = BT.friend, diff = g.you.lp - g.cpu.lp, win = diff > 0, draw = diff === 0;
+  if (!draw) { btRecord(win); if (F) btFriendRecord(F.name, win); } const rec = btRecord(), fr = F ? btFriendRecord(F.name) : null;
   win ? Snd.reveal("win") : Snd.miss();
+  const score = `${Math.max(0, Math.round(g.you.lp))} LP to ${Math.max(0, Math.round(g.cpu.lp))}`;
   STAGE().innerHTML = `<div class="game bt" style="padding-top:8vh"><div class="p-kicker">${draw ? "Dead heat" : win ? "Victory" : "Defeat"}</div>
-    <h1 style="font-size:clamp(46px,7vw,92px)">${draw ? "A draw." : win ? "You win." : "The crate wins."}</h1>
-    <p class="sub2" style="font-size:18px">${Math.max(0, Math.round(g.you.lp))} LP to ${Math.max(0, Math.round(g.cpu.lp))} on ${BT_DIFF[BT.diff][0]}. Record: <b>${rec.w}W ${rec.l}L</b>.${win && BT.diff !== "hard" ? " Try the next difficulty." : !win && !draw ? " Swap a card or two and run it back." : ""}</p>
-    <div class="p-actions" style="justify-content:center"><button class="p-cta" id="btAgain">⚔ Rematch</button><button class="p-cta ghost" id="btDeck">Change deck</button><button class="p-cta ghost" data-game="hub">Back to the crate</button></div></div>`;
-  $("#btAgain").onclick = btStart; $("#btDeck").onclick = btDeckScreen;
+    <h1 style="font-size:clamp(46px,7vw,92px)">${draw ? "A draw." : win ? "You win." : F ? `${esc(F.name)} wins.` : "The crate wins."}</h1>
+    <p class="sub2" style="font-size:18px">${score}${F ? ` against ${esc(F.name)}. You two: <b>${fr.w}–${fr.l}</b>.` : ` on ${BT_DIFF[BT.diff][0]}. Record: <b>${rec.w}W ${rec.l}L</b>.${win && BT.diff !== "hard" ? " Try the next difficulty." : !win ? " Swap a card or two and run it back." : ""}`}</p>
+    <div class="p-actions" style="justify-content:center"><button class="p-cta" id="btAgain">⚔ Rematch</button>
+      ${F ? `<button class="p-cta ghost" id="btShare">Send them my deck</button>` : `<button class="p-cta ghost" id="btShare">Challenge a friend</button>`}
+      <button class="p-cta ghost" id="btDeck">Change deck</button><button class="p-cta ghost" data-game="hub">Back to the crate</button></div></div>`;
+  $("#btAgain").onclick = btStart; $("#btDeck").onclick = btDeckScreen; $("#btShare").onclick = btShare;
 }
+
+/* a deck link opens the battler straight away */
+function btOpenFromHash() {
+  if (!location.hash.startsWith("#battle=")) return;
+  const code = location.hash.slice(8);
+  history.replaceState(null, "", location.pathname);
+  const wait = setInterval(() => { if (S.status) { clearInterval(wait); openPlay("battle", { code }); } }, 150);
+}
+btOpenFromHash(); addEventListener("hashchange", btOpenFromHash);

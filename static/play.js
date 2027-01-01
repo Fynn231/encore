@@ -278,11 +278,13 @@ async function renderHub() {
     <h1>Put a <em>record</em> on.</h1>
     <p class="lede">Your listening history, turned into things to flip through, play and share. Pick the period to press, then pull a record from the crate.</p>
     ${rangeChips()}
-    <div class="crate">${GAMES.map((g, i) => `
+    ${[["GAME", "Games", "You play these"], ["STORY", "Stories", "Press play and watch"], ["SHARE", "Send it on", "Made to pass around"]].map(([tag, head, note]) => `
+    <div class="crate-head"><b>${head}</b><span>${note}</span></div>
+    <div class="crate">${GAMES.map((g, i) => [g, i]).filter(([g]) => GAME_TAG[g.id] === tag).map(([g, i]) => `
       <button class="sleeve" data-game="${g.id}">
-        <div class="sl">${vinylHTML(at(i), g.id)}${coverSVG("hub-" + g.id, { title: g.title, imgs: g.id === "box" ? mine.slice(0, 4) : [at(i)], subtitle: g.id === "mix" ? "to go" : g.id === "race" ? "week by week" : g.id === "box" ? "year in review" : g.id === "battle" ? "card duel" : g.id === "duet" ? "for two" : g.id === "rel" ? "fresh" : g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
+        <div class="sl">${vinylHTML(at(i), g.id)}${gameCover(g.id, g.id === "box" ? mine.slice(0, 4) : g.id === "h2h" || g.id === "battle" || g.id === "rel" ? mine.slice(i, i + 2).filter(Boolean) : [at(i)].filter(Boolean))}</div>
         <h3>${g.title}</h3><p>${g.sub}</p>
-      </button>`).join("")}</div>
+      </button>`).join("")}</div>`).join("")}
   </div>`;
 }
 
@@ -877,7 +879,8 @@ async function packCode(obj) {
   let bin = ""; bytes.forEach((b) => (bin += String.fromCharCode(b)));
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-async function unpackCode(code) {
+async function unpackCode(code) { return cleanCode(await unpackRaw(code)); }
+async function unpackRaw(code) {   // any pack: checked by whoever uses it
   if (code.length > 6000) throw new Error("code too long");
   const bin = atob(code.replace(/-/g, "+").replace(/_/g, "/"));
   const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
@@ -891,7 +894,7 @@ async function unpackCode(code) {
     if (size > 65536) { reader.cancel(); throw new Error("code too large"); }
     chunks.push(value);
   }
-  return cleanCode(JSON.parse(new TextDecoder().decode(await new Blob(chunks).arrayBuffer())));
+  return JSON.parse(new TextDecoder().decode(await new Blob(chunks).arrayBuffer()));
 }
 function cleanCode(o) {  // keep only well-formed fields, with sane lengths and types
   const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
