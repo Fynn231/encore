@@ -383,7 +383,11 @@ async function renderLiner(opts = {}) {
   const hours = c.ms / 3.6e6, lps = Math.max(1, Math.round((c.ms / 60000) / 45));
   const hoursByHour = Array.from({ length: 24 }, (_, h) => clock.grid.reduce((s, row) => s + row[h], 0));
   const byDay = clock.grid.map((row) => row.reduce((a, b) => a + b, 0));
-  const peakD = byDay.indexOf(Math.max(...byDay)), peakH = hoursByHour.indexOf(Math.max(...hoursByHour));
+  // every day / hour within a minute of the top counts as tied for it (indexOf alone silently kept the first one)
+  const tops = (a) => { const m = Math.max(...a); return a.map((v, i) => [v, i]).filter(([v]) => v > 0 && v >= m - 60000).map(([, i]) => i).slice(0, 3); };
+  const say = (ix, f) => { const l = ix.map(f); return l.length > 1 ? l.slice(0, -1).join(", ") + " and " + l[l.length - 1] : l[0]; };
+  const peakDs = tops(byDay), peakHs = tops(hoursByHour);
+  const peakD = peakDs[0];
   const seed = "liner" + JSON.stringify(range);
   const titles = [`“${trunc(t1.track_name, 22)}” and Other Songs`, `${fmt(hours)} Hours with ${trunc(a1.artist_name, 18)}`,
                   `Music for ${DAYFULL[peakD].slice(0, -1)} Nights`, `The ${label} Sessions`, `Songs I Couldn't Skip`];
@@ -416,8 +420,8 @@ async function renderLiner(opts = {}) {
     { html: `<div class="p-kicker">Featuring</div><div class="credits" style="margin-top:18px">${ta.items.slice(0, 5).map((a, i) => `
         <div class="credit" style="animation-delay:${i * 180}ms"><span>${esc(a.artist_name)}</span><span class="dots"></span><span class="role">${ROLES[i]}</span><small>${fmt(a.plays)} streams</small></div>`).join("")}</div>` },
     { html: `<div class="two"><div>${clockSVG(hoursByHour, seed)}</div><div><div class="p-kicker">Recorded at</div>
-        <h2 class="big" style="font-size:clamp(34px,4.6vw,64px)">${DAYFULL[peakD]}, around <em>${hourLabel(peakH)}</em></h2>
-        <div class="say">That's when most of this record was made.</div>
+        <h2 class="big" style="font-size:clamp(34px,4.6vw,64px)">${say(peakDs, (d) => DAYFULL[d])}, around <em>${say(peakHs, hourLabel)}</em></h2>
+        <div class="say">${peakDs.length + peakHs.length > 2 ? "Those tied for the most, so they all count." : "That's when most of this record was made."}</div>
         ${plats.length ? `<div class="studios">${plats.slice(0, 4).map((p) => `<div class="studio"><span>${esc(p.name)}</span><span class="b"><i style="width:${(p.ms / plats[0].ms) * 100}%"></i></span><span>${Math.round((p.ms / platTot) * 100)}%</span></div>`).join("")}</div>` : ""}
         </div></div>` },
   ];
