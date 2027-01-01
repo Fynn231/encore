@@ -1,8 +1,8 @@
 "use strict";
 /* Play hub covers: one drawn illustration per game, so each is recognisable at a glance. Each has its own hue, a tag that says what kind of
    thing it is (GAME you play, STORY you watch, SHARE you send), and where it helps, your own album art. Pure SVG. */
-const GAME_HUE = { box: 38, mix: 150, race: 8, rel: 325, liner: 268, disco: 205, h2h: 48, tm: 222, card: 292, ug: 172, duet: 345, battle: 0 };
-const GAME_TAG = { h2h: "GAME", tm: "GAME", battle: "GAME", box: "STORY", race: "STORY", rel: "STORY", liner: "STORY", disco: "STORY", ug: "STORY", mix: "SHARE", card: "SHARE", duet: "SHARE" };
+const GAME_HUE = { box: 38, mix: 150, race: 8, rel: 325, liner: 268, disco: 205, h2h: 48, tm: 222, card: 292, ug: 172, duet: 345, battle: 0, trivia: 52 };
+const GAME_TAG = { h2h: "GAME", tm: "GAME", battle: "GAME", trivia: "GAME", box: "STORY", race: "STORY", rel: "STORY", liner: "STORY", disco: "STORY", ug: "STORY", mix: "SHARE", card: "SHARE", duet: "SHARE" };
 
 function gameCover(id, imgs = []) {
   const h = GAME_HUE[id] ?? 200, a = `hsl(${h},85%,62%)`, a2 = `hsl(${(h + 45) % 360},80%,72%)`, d1 = `hsl(${h},42%,13%)`, d2 = `hsl(${h},48%,26%)`, paper = CREAM, ink = INK;
@@ -56,6 +56,10 @@ function gameCover(id, imgs = []) {
       <g clip-path="url(#L${id})"><circle cx="300" cy="300" r="170" fill="${a}"/><circle cx="300" cy="300" r="56" fill="${ink}" opacity=".35"/></g><g clip-path="url(#R${id})"><circle cx="300" cy="300" r="170" fill="${a2}"/><circle cx="300" cy="300" r="56" fill="${ink}" opacity=".35"/></g>
       <line x1="300" y1="130" x2="300" y2="470" stroke="${paper}" stroke-width="5"/><circle cx="300" cy="300" r="14" fill="${paper}"/>
       <circle cx="196" cy="236" r="24" fill="${ink}" opacity=".55"/><path d="M160 330 q36 -52 72 0z" fill="${ink}" opacity=".55"/><circle cx="404" cy="236" r="24" fill="${ink}" opacity=".55"/><path d="M368 330 q36 -52 72 0z" fill="${ink}" opacity=".55"/>`;
+  } else if (id === "trivia") {   // a blurred portrait, a question mark and the answer choices
+    art = `<rect x="150" y="130" width="300" height="230" rx="18" fill="${d2}" stroke="${a}" stroke-width="4"/>${img(0, 150, 130, 300, 230, 18, 'style="filter:blur(14px)"')}<rect x="150" y="130" width="300" height="230" rx="18" fill="${d1}" opacity=".35"/>
+      <text x="300" y="300" text-anchor="middle" font-family="${SERIF}" font-style="italic" font-weight="700" font-size="190" fill="${paper}" stroke="${ink}" stroke-width="6" paint-order="stroke">?</text>
+      ${[0, 1].map((r) => [0, 1].map((k) => `<rect x="${150 + k * 156}" y="${384 + r * 46}" width="144" height="36" rx="18" fill="${r === 0 && k === 1 ? a : "none"}" stroke="${a}" stroke-width="3" opacity="${r === 0 && k === 1 ? 1 : .7}"/>`).join("")).join("")}`;
   } else if (id === "battle") {   // two cards, crossed, with a bolt between them
     art = `<g transform="rotate(-13 230 300)"><rect x="110" y="150" width="200" height="290" rx="16" fill="${d2}" stroke="${a}" stroke-width="5"/>${img(0, 124, 164, 172, 150, 10) || `<rect x="124" y="164" width="172" height="150" rx="10" fill="${a}" opacity=".5"/>`}<rect x="124" y="330" width="80" height="34" rx="8" fill="${a}"/><rect x="216" y="330" width="80" height="34" rx="8" fill="${paper}" opacity=".3"/></g>
       <g transform="rotate(13 370 300)"><rect x="290" y="150" width="200" height="290" rx="16" fill="${d2}" stroke="${a2}" stroke-width="5"/>${img(1, 304, 164, 172, 150, 10) || `<rect x="304" y="164" width="172" height="150" rx="10" fill="${a2}" opacity=".5"/>`}<rect x="304" y="330" width="80" height="34" rx="8" fill="${a2}"/><rect x="396" y="330" width="80" height="34" rx="8" fill="${paper}" opacity=".3"/></g>
