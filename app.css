@@ -241,6 +241,8 @@ main .card, main .hero { transition: opacity .25s; }
 .spot p { margin: 2px 0 0; color: rgba(255,255,255,.75); font-size: 13px; }
 .row { display: grid; grid-template-columns: 26px 44px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 7px 8px; border-radius: 10px; cursor: pointer; transition: background .12s; }
 .row:hover { background: var(--surface-2); }
+/* ranked rows draw a bar: a fixed number column keeps every bar on the same scale, even on the row showing "playing now" */
+.row:has(.share) { grid-template-columns: 26px 44px minmax(0, 1fr) 8em; }
 .rank { color: var(--faint); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
 .art { width: 44px; height: 44px; border-radius: 8px; background: var(--surface-3) center/cover; flex: none; display: grid; place-items: center; font-weight: 700; font-size: 13px; color: rgba(255,255,255,.85); overflow: hidden; }
 .art.round { border-radius: 50%; }
