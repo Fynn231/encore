@@ -30,10 +30,19 @@
     }
   });
   const crystals = (...v) => v.map((x) => { const c = crystal(x); c.big = true; return c; });
-  const bokeh = () => glow(32, [[0, "rgba(235,245,255,.55)"], [.7, "rgba(235,245,255,.32)"], [1, "rgba(235,245,255,0)"]]);
+  // a fluff: a little clump of snow, a few soft overlapping puffs
+  const fluff = (seed) => sprite(64, (g, m) => {
+    const r = rng(seed * 97 + 3);
+    for (let i = 0; i < 7; i++) {
+      const a = r() * 6.28, d = r() * 13, cx = m + Math.cos(a) * d, cy = m + Math.sin(a) * d, rad = 9 + r() * 8;
+      const gr = g.createRadialGradient(cx, cy, 0, cx, cy, rad); gr.addColorStop(0, "rgba(255,255,255,.95)"); gr.addColorStop(.6, "rgba(243,249,255,.6)"); gr.addColorStop(1, "rgba(243,249,255,0)");
+      g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, rad, 0, 7); g.fill();
+    }
+  });
+  const fluffs = (n) => Array.from({ length: n }, (_, i) => fluff(i + 1));
   // per season, by depth: far (small, slow), mid, near (big, soft, quick). Sizes are in px at full depth.
   const KINDS = {
-    winter: { make: () => { const dot = glow(16, [[0, "rgba(255,255,255,1)"], [.45, "rgba(235,245,255,.85)"], [1, "rgba(235,245,255,0)"]]); return { far: [dot], mid: [dot, ...crystals(0, 1)], near: [bokeh()] }; }, per: 62, r: [2.2, 7], v: [24, 64], spin: .35, a: [.5, .95], bank: true, wind: 16 },
+    winter: { make: () => { const f = fluffs(4); return { far: f, mid: [...f, ...crystals(0, 1)], near: f }; }, per: 56, r: [4, 9], v: [24, 64], spin: .35, a: [.55, .95], bank: true, wind: 16 },
     spring: { make: () => { const p = ["#ffd1e0", "#ffb8d0", "#fff0f5"].map(petal); return { far: p, mid: p, near: p }; }, per: 34, r: [5, 10], v: [26, 56], spin: 1.6, a: [.6, .95], wind: 22 },
     summer: { make: () => { const f = glow(20, [[0, "rgba(255,245,170,1)"], [.3, "rgba(255,225,110,.55)"], [1, "rgba(255,210,80,0)"]]); return { far: [f], mid: [f], near: [f] }; }, per: 26, r: [4, 10], v: [-20, -6], spin: 0, a: [.4, 1], flicker: true, wind: 8 },
     autumn: { make: () => { const l = [["#e0822b", "#a85a14"], ["#c9452a", "#8a2b18"], ["#e8b339", "#a87a12"], ["#b5651d", "#7a4210"]].map(([a, b]) => leaf(a, b)); return { far: l, mid: l, near: l }; }, per: 26, r: [7, 13], v: [34, 74], spin: 2.4, a: [.75, 1], wind: 30 },
@@ -43,9 +52,9 @@
   const wind = { x: 0, y: 0 }, ptr = { x: -999, y: -999, vx: 0, vy: 0, at: 0, on: false };
   function spawn(any) {
     const k = live, z = .35 + Math.random() * .65, layer = z < .55 ? "far" : z > .88 ? "near" : "mid", v = rnd(...k.v) * (.55 + z * .6);
-    const near = layer === "near" && k === KINDS.winter;
+    const near = layer === "near" && k === KINDS.winter;   // big soft fluffs close to the glass
     const sp = pick(sprites[layer]);
-    const pt = { x: Math.random() * W, y: any ? Math.random() * H : v < 0 ? H + 24 : -24, z, r: near ? rnd(11, 19) : null, v, vx: 0, vy: v, ph: Math.random() * 6.28, a: near ? .55 : rnd(...k.a) * (.55 + z * .45), s: sp, rot: Math.random() * 6.28, vr: (Math.random() - .5) * k.spin, fl: Math.random() * 6.28 };
+    const pt = { x: Math.random() * W, y: any ? Math.random() * H : v < 0 ? H + 24 : -24, z, r: near ? rnd(13, 22) : null, v, vx: 0, vy: v, ph: Math.random() * 6.28, a: near ? .4 : rnd(...k.a) * (.55 + z * .45), s: sp, rot: Math.random() * 6.28, vr: (Math.random() - .5) * k.spin, fl: Math.random() * 6.28 };
     if (pt.r == null) pt.r = sp.big ? rnd(8, 13) * (.6 + z * .4) : rnd(...k.r) * (.5 + z * .6);
     return pt;
   }
@@ -57,6 +66,7 @@
     parts.length = want;
   }
   // Move the cursor (or a finger) through the snow and it swirls out of the way; click or tap for a gust.
+  const puffs = [];
   const R = 150;
   function poke(x, y, vx, vy, k) {
     for (const p of parts) {
@@ -66,13 +76,38 @@
       p.vx += (dx / d) * f * 90 + vx * f * .22; p.vy += (dy / d) * f * 60 + vy * f * .25;
     }
   }
+  // settled snow: move across a drift and it scrapes away in puffs; click it for a whump. It slowly builds back up.
+  const piles = new Map();   // host element -> { amount 0..1 }
+  const pileOf = (el) => { let x = piles.get(el); if (!x) piles.set(el, x = { amount: 1 }); return x; };
+  const paintPile = (el) => { const d = el.querySelector(":scope > .drift"), a = pileOf(el).amount; if (d) { d.style.transform = `scaleY(${(.12 + .88 * a).toFixed(3)})`; d.style.opacity = a < .06 ? 0 : 1; } };
+  function burst(x, y, n, spread, up) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.28, sp = rnd(30, spread);
+      puffs.push({ x: x + rnd(-8, 8), y: y + rnd(-4, 4), vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * .6 - up * rnd(.4, 1), life: 0, max: rnd(.7, 1.5), r: rnd(6, 14), s: sprites.mid[0] });
+    }
+    if (puffs.length > 140) puffs.splice(0, puffs.length - 140);
+  }
+  function touchSnow(x, y, speed, click) {
+    if (!live || !live.bank) return;
+    for (const el of piles.keys()) {
+      const d = el.querySelector(":scope > .drift"); if (!d) continue;
+      const b = d.getBoundingClientRect();
+      if (x < b.left || x > b.right || y < b.top - 10 || y > b.bottom + 6) continue;
+      const pl = pileOf(el); if (pl.amount <= .03) continue;
+      const take = click ? .5 : Math.min(.12, speed / 9000);
+      if (take < .006) continue;
+      pl.amount = Math.max(0, pl.amount - take); paintPile(el);
+      burst(x, Math.min(y, b.bottom - 4), click ? 16 : 3, click ? 220 : 120, click ? 160 : 70);
+    }
+  }
   function onMove(e) {
     const t = performance.now(), dt = Math.max(8, t - ptr.at) / 1000;
     const vx = ptr.on ? Math.max(-2500, Math.min(2500, (e.clientX - ptr.x) / dt)) : 0, vy = ptr.on ? Math.max(-2500, Math.min(2500, (e.clientY - ptr.y) / dt)) : 0;
     ptr.x = e.clientX; ptr.y = e.clientY; ptr.at = t; ptr.on = true;
+    if (cv && (vx || vy)) touchSnow(ptr.x, ptr.y, Math.hypot(vx, vy), false);
     if (cv && (vx || vy)) poke(ptr.x, ptr.y, vx, vy, Math.min(1.2, Math.hypot(vx, vy) / 1400));
   }
-  const onDown = (e) => { if (cv) poke(e.clientX, e.clientY, 0, 0, 3.2); };
+  const onDown = (e) => { if (cv) { poke(e.clientX, e.clientY, 0, 0, 3.2); touchSnow(e.clientX, e.clientY, 0, true); } };
   const onLeave = () => { ptr.on = false; };
   function frame(t) {
     raf = requestAnimationFrame(frame);
@@ -93,6 +128,13 @@
       if (k.spin) { ctx.setTransform(dpr, 0, 0, dpr, p.x * dpr, p.y * dpr); ctx.rotate(p.rot + tilt); ctx.drawImage(p.s, -r, -r, r * 2, r * 2); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); }
       else ctx.drawImage(p.s, p.x - r, p.y - r, r * 2, r * 2);
     }
+    for (let i = puffs.length - 1; i >= 0; i--) {   // puffs thrown up from scraped snow
+      const f = puffs[i]; f.life += dt;
+      if (f.life > f.max) { puffs.splice(i, 1); continue; }
+      f.vy += 260 * dt; f.vx *= 1 - dt * 1.4; f.x += f.vx * dt; f.y += f.vy * dt;
+      ctx.globalAlpha = (1 - f.life / f.max) * .9; const r = f.r * (1 + f.life * .8); ctx.drawImage(f.s, f.x - r, f.y - r, r * 2, r * 2);
+    }
+    if (k.bank) for (const [el, pl] of piles) if (pl.amount < 1) { pl.amount = Math.min(1, pl.amount + dt * .018); paintPile(el); }   // snowfall slowly rebuilds it
     if (k.bank) {   // a soft drift settled along the bottom of the window
       ctx.globalAlpha = .9; const g = ctx.createLinearGradient(0, H - 16, 0, H); g.addColorStop(0, "rgba(238,245,253,0)"); g.addColorStop(.35, "rgba(238,245,253,.55)"); g.addColorStop(1, "rgba(246,250,255,.95)");
       ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(0, H);
@@ -135,7 +177,7 @@
   }
   let watchers = [];
   function drifts(on) {
-    watchers.forEach((w) => w.disconnect()); watchers = [];
+    watchers.forEach((w) => w.disconnect()); watchers = []; piles.clear();
     document.querySelectorAll(".drift").forEach((d) => d.remove());
     if (!on) return;
     document.querySelectorAll("main .card, #now").forEach((el, i) => {
@@ -144,7 +186,7 @@
       const put = () => {
         if (el.querySelector(":scope > .drift")) return;
         el.insertAdjacentHTML("afterbegin", html);
-        const d = el.firstElementChild; d.style.width = w + "%"; d.style[side] = off;
+        const d = el.firstElementChild; d.style.width = w + "%"; d.style[side] = off; paintPile(el);
       };
       put();
       // most cards redraw their contents as data arrives, which would wipe the snow: put it back

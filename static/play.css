@@ -304,3 +304,44 @@
 .duet-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 22px; }
 .duet-item { font-family: var(--serif); font-size: 20px; padding: 5px 0; border-bottom: 1px solid rgba(var(--cream-rgb),.08); }
 .duet-item.dim { font-size: 14px; color: rgba(var(--cream-rgb),.45); font-family: var(--font); }
+
+/* ── Artist Battler ── */
+.bt { max-width: 1180px; }
+.bc { --rc: #9aa3b0; position: relative; width: 190px; padding: 10px 10px 12px; border-radius: 16px; text-align: left; color: var(--cream);
+  background: linear-gradient(160deg, rgba(var(--cream-rgb), .09), rgba(var(--cream-rgb), .02)), var(--play-bg); border: 2px solid var(--rc); box-shadow: 0 10px 28px rgba(0, 0, 0, .35); transition: transform .18s, box-shadow .18s; }
+.bc.common { --rc: #8c96a4; } .bc.rare { --rc: #58a6ff; } .bc.epic { --rc: #b388ff; } .bc.legend { --rc: #ffc857; }
+.bc.legend, .bc.epic { box-shadow: 0 0 0 1px var(--rc), 0 10px 34px color-mix(in srgb, var(--rc) 35%, transparent); }
+.bc.legend::after { content: ""; position: absolute; inset: 0; border-radius: 14px; pointer-events: none; background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, .22) 48%, transparent 66%); background-size: 250% 100%; animation: bcShine 3.6s linear infinite; }
+@keyframes bcShine { from { background-position: 150% 0; } to { background-position: -100% 0; } }
+.bc.mini { width: 132px; padding: 7px 7px 9px; border-radius: 13px; }
+.bc-top { display: flex; justify-content: space-between; font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: rgba(var(--cream-rgb), .6); margin-bottom: 6px; }
+.bc-cost { color: var(--rc); letter-spacing: 1px; }
+.bc-art { aspect-ratio: 1; border-radius: 10px; overflow: hidden; margin-bottom: 8px; } .bc-art .art { width: 100%; height: 100%; border-radius: 0; }
+.bc h4 { margin: 0 0 6px; font: 600 14.5px var(--display); line-height: 1.15; min-height: 2.3em; }
+.bc.mini h4 { font-size: 12.5px; }
+.bc-stats { display: flex; gap: 6px; } .bc-stats span { flex: 1; text-align: center; background: rgba(var(--cream-rgb), .08); border-radius: 8px; padding: 4px 0; font: 700 16px var(--display); }
+.bc-stats b { display: block; font: 600 8.5px var(--font); letter-spacing: .16em; color: rgba(var(--cream-rgb), .55); }
+.bc-rar { margin-top: 7px; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--rc); }
+.bc.t-bass { background-image: linear-gradient(160deg, rgba(255, 90, 90, .14), transparent 60%); } .bc.t-strings { background-image: linear-gradient(160deg, rgba(255, 190, 70, .14), transparent 60%); }
+.bc.t-voice { background-image: linear-gradient(160deg, rgba(90, 200, 255, .14), transparent 60%); } .bc.t-wild { background-image: linear-gradient(160deg, rgba(120, 230, 150, .14), transparent 60%); }
+.bc.empty { display: grid; place-items: center; min-height: 230px; border-style: dashed; color: rgba(var(--cream-rgb), .4); font-size: 13px; text-align: center; box-shadow: none; }
+.bc.mini.empty { min-height: 190px; }
+.bc[data-add], .bc[data-rm], .bc.playable { cursor: pointer; } .bc[data-add]:hover, .bc[data-rm]:hover, .bc.playable:hover { transform: translateY(-5px); }
+.bc.picked { opacity: .35; transform: scale(.96); } .bc.glow { animation: bcGlow 1.4s ease-in-out infinite alternate; } .bc.won { transform: translateY(-8px) scale(1.04); }
+@keyframes bcGlow { to { box-shadow: 0 0 0 2px var(--rc), 0 0 42px color-mix(in srgb, var(--rc) 70%, transparent); } }
+.bt-slots, .bt-hand, .bt-grid { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin: 14px 0; }
+.bt-hand { flex-wrap: nowrap; overflow-x: auto; padding: 10px 6px 16px; justify-content: flex-start; } @media (min-width: 900px) { .bt-hand { justify-content: center; } }
+.bt-hand .bc { flex: 0 0 auto; }
+.bt-bar { display: flex; align-items: center; gap: 14px; justify-content: center; margin: 6px 0 18px; font-size: 13px; color: rgba(var(--cream-rgb), .7); }
+.bt-budget { width: 220px; height: 8px; border-radius: 8px; background: rgba(var(--cream-rgb), .12); overflow: hidden; } .bt-budget i { display: block; height: 100%; background: var(--accent); transition: width .25s; } .bt-budget.over i { background: #ff6b6b; }
+.bt-spells, .bt-spellbar { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; align-items: stretch; margin: 16px 0; } .bt-spells .p-kicker, .bt-spellbar .p-kicker { width: 100%; }
+.spell { display: flex; flex-direction: column; gap: 3px; text-align: left; max-width: 230px; padding: 10px 13px; border-radius: 12px; border: 1px solid rgba(var(--cream-rgb), .2); background: rgba(var(--cream-rgb), .05); color: var(--cream); font-size: 12px; }
+.spell b { font: 650 13.5px var(--display); color: var(--accent); } .spell span { color: rgba(var(--cream-rgb), .65); }
+.spell.locked { opacity: .45; } .spell.locked b { color: var(--cream); } .spell.spent { opacity: .3; } .spell.armed { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent), 0 0 24px rgba(var(--tint), .35); }
+button.spell { cursor: pointer; } button.spell:disabled { cursor: default; }
+.bt-diff { display: flex; gap: 8px; justify-content: center; margin: 16px 0; }
+.bt-lp { display: flex; align-items: center; gap: 12px; max-width: 520px; margin: 12px auto; font-size: 13px; } .bt-lp span { width: 70px; text-align: right; color: rgba(var(--cream-rgb), .6); }
+.bt-lp div { flex: 1; height: 12px; border-radius: 12px; background: rgba(var(--cream-rgb), .12); overflow: hidden; } .bt-lp i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent-2, var(--accent)), var(--accent)); transition: width .6s cubic-bezier(.2, .8, .2, 1); } .bt-lp b { width: 34px; text-align: left; font-variant-numeric: tabular-nums; }
+.bt-arena { display: flex; align-items: center; justify-content: center; gap: 28px; margin: 14px 0; flex-wrap: wrap; } .bt-slot { display: grid; gap: 8px; justify-items: center; } .bt-slot small { letter-spacing: .2em; font-size: 10.5px; color: rgba(var(--cream-rgb), .5); }
+.bt-vs { font: italic 600 26px var(--display); color: rgba(var(--cream-rgb), .4); }
+.bt-say { max-width: 620px; margin: 6px auto 14px; min-height: 3.2em; color: rgba(var(--cream-rgb), .85); font-size: 15.5px; line-height: 1.45; } .bt-say small { display: block; margin-top: 6px; font-size: 12px; color: rgba(var(--cream-rgb), .55); }

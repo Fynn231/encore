@@ -251,13 +251,14 @@ function show(view, opts) {
   P.view = view;
   $("#pBack").hidden = view === "hub";
   STAGE().scrollTop = 0;
-  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet, ug: renderUG, box: renderBox, mix: renderMix, race: renderRace })[view](opts);
+  ({ hub: renderHub, rel: renderRel, single: renderSingle, ep: renderEP, otd: renderOTD, liner: renderLiner, battle: renderBattle, disco: renderDisco, h2h: renderH2H, tm: renderTM, card: renderCard, duet: renderDuet, ug: renderUG, box: renderBox, mix: renderMix, race: renderRace })[view](opts);
 }
 
 /* ── hub ── */
 const GAMES = [
   { id: "box", title: "The Box Set", sub: "Your whole year in one story, with a poster to share." },
   { id: "mix", title: "Records to Go", sub: "Save an era, a month or your forgotten favourites as a Spotify playlist." },
+  { id: "battle", title: "Artist Battler", sub: "Your top artists as cards. Build a deck, cast spells your listening unlocked, duel the crate." },
   { id: "race", title: "Chart Race", sub: "Your top artists climbing through the year. Save it as a video." },
   { id: "rel", title: "New Releases", sub: "A Single every day, an EP every week, an LP every month, and On this day." },
   { id: "liner", title: "Liner Notes", sub: "Your listening for the period, pressed to vinyl, track by track." },
@@ -279,7 +280,7 @@ async function renderHub() {
     ${rangeChips()}
     <div class="crate">${GAMES.map((g, i) => `
       <button class="sleeve" data-game="${g.id}">
-        <div class="sl">${vinylHTML(at(i), g.id)}${coverSVG("hub-" + g.id, { title: g.title, imgs: g.id === "box" ? mine.slice(0, 4) : [at(i)], subtitle: g.id === "mix" ? "to go" : g.id === "race" ? "week by week" : g.id === "box" ? "year in review" : g.id === "duet" ? "for two" : g.id === "rel" ? "fresh" : g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
+        <div class="sl">${vinylHTML(at(i), g.id)}${coverSVG("hub-" + g.id, { title: g.title, imgs: g.id === "box" ? mine.slice(0, 4) : [at(i)], subtitle: g.id === "mix" ? "to go" : g.id === "race" ? "week by week" : g.id === "box" ? "year in review" : g.id === "battle" ? "card duel" : g.id === "duet" ? "for two" : g.id === "rel" ? "fresh" : g.id === "disco" || g.id === "h2h" || g.id === "tm" ? "lifetime" : rangeLabel(P.range) })}</div>
         <h3>${g.title}</h3><p>${g.sub}</p>
       </button>`).join("")}</div>
   </div>`;
