@@ -46,7 +46,7 @@ const Local = (() => {
 
   /* ── credit fixes (see "credit fixes" in server.py): an old artist name counts for the new one, and a song can be
      credited to the right artist. p.oa keeps the name Spotify gave so a fix can be undone. ── */
-  let credits = { aliases: {}, tracks: [] };
+  let credits = { aliases: {}, tracks: [], at: 0 };
   function fixArtist(tid, title, artist) {
     if (!Object.keys(credits.aliases).length && !credits.tracks.length) return artist;
     for (const t of credits.tracks) if ((t.track_id && tid === t.track_id) || songKey(title, artist) === songKey(t.title, t.was)) { artist = t.artist; break; }
@@ -102,6 +102,129 @@ const Local = (() => {
       }
     } finally { featFilling = false; }
   }
+
+  /* ── genres (same layers as the Mac server: by hand, MusicBrainz votes, then guessed from who an artist is credited and played with) ── */
+  const GENRE_FAMILIES = [
+    ["Hip-hop / Rap", ["hip hop", "hip-hop", "hiphop", "rap", "trap", "drill", "grime", "boom bap", "cloud rap", "phonk", "crunk", "plugg", "pluggnb", "rage"]],
+    ["R&B / Soul", ["r&b", "rnb", "soul", "funk", "quiet storm", "motown"]],
+    ["Gospel / Christian", ["gospel", "christian", "worship"]],
+    ["K-pop / J-pop / World", ["k-pop", "kpop", "j-pop", "jpop", "c-pop", "korean", "japanese", "mandopop", "cantopop", "bollywood", "world", "anime"]],
+    ["Latin", ["latin", "reggaeton", "salsa", "bachata", "cumbia", "corrido", "regional mexican", "urbano", "latino"]],
+    ["Reggae / Afro", ["reggae", "dancehall", "afrobeat", "afrobeats", "afro", "amapiano", "ska", "dub"]],
+    ["Country / Folk", ["country", "folk", "bluegrass", "americana", "singer-songwriter"]],
+    ["Jazz / Blues", ["jazz", "blues", "swing", "bebop"]],
+    ["Classical / Score", ["classical", "orchestra", "orchestral", "opera", "soundtrack", "score", "baroque", "piano", "video game", "easy listening"]],
+    ["Punk / Metal", ["punk", "metal", "hardcore", "screamo", "grindcore"]],
+    ["Electronic", ["electronic", "house", "techno", "edm", "dubstep", "trance", "drum and bass", "electro", "ambient", "hyperpop", "garage", "synthwave", "idm", "lo-fi", "lofi"]],
+    ["Rock / Alternative", ["rock", "indie", "alternative", "grunge", "shoegaze", "emo", "post-punk", "new wave", "britpop"]],
+    ["Pop", ["pop", "synth-pop", "synthpop", "dance-pop", "teen pop", "bubblegum", "disco"]],
+  ].map(([n, kws]) => [n, new RegExp("(?<![a-z0-9])(?:" + kws.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")(?![a-z0-9])")]);
+  const familyOf = (g) => { g = g.toLowerCase(); for (const [n, rx] of GENRE_FAMILIES) if (rx.test(g)) return n; return "Other"; };
+  const GENRE_MIN_LINK = 6;
+  let genres = new Map(), genresT, gver = 0, genreInf = null, genreQ = [], genreFilling = false;
+  function saveGenresSoon() { touch(); gver++; clearTimeout(genresT); genresT = setTimeout(() => kvSet("genres", Object.fromEntries(genres)), 1500); }
+  function genreKnown() {   // artist -> [{genre: share}, src]
+    const out = new Map();
+    for (const [a, r] of genres) {
+      const tot = (r.g || []).reduce((s, x) => s + x[1], 0);
+      if (tot) out.set(a, [Object.fromEntries(r.g.map(([n, w]) => [n, w / tot])), r.src]);
+    }
+    return out;
+  }
+  function genreInferred(known) {
+    const key = plays.length + ":" + (plays.length ? plays[plays.length - 1].ts : 0) + ":" + gver + ":" + feats.size;
+    if (genreInf && genreInf.key === key) return genreInf.out;
+    const links = new Map(), link = (a, b, w) => {
+      if (a === b) return;
+      for (const [x, y] of [[a, b], [b, a]]) { const m = links.get(x) || links.set(x, new Map()).get(x); m.set(y, (m.get(y) || 0) + w); }
+    };
+    const perTrack = new Map();
+    for (const p of plays) if (p.tid && p.st && feats.has(p.tid) && feats.get(p.tid).length > 1) perTrack.set(p.tid, (perTrack.get(p.tid) || 0) + 1);
+    for (const [tid, n] of perTrack) { const names = feats.get(tid).map(aliasName); for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) link(names[i], names[j], 2 * Math.min(n, 15)); }
+    let prev = null;
+    for (const p of plays) { if (!p.st) continue; if (prev && p.ts - prev.ts <= 900) link(prev.a, p.a, 1); prev = p; }
+    const out = new Map();
+    for (const [a, nb] of links) {
+      if (known.has(a)) continue;
+      const vec = {}; let tot = 0;
+      for (const [b, w] of nb) { const k = known.get(b); if (!k) continue; tot += w; for (const [g, sh] of Object.entries(k[0])) vec[g] = (vec[g] || 0) + w * sh; }
+      if (tot < GENRE_MIN_LINK) continue;
+      const top = Object.entries(vec).sort((x, y) => y[1] - x[1]).slice(0, 4), z = Object.values(vec).reduce((s, x) => s + x, 0);
+      if (top.length) out.set(a, [Object.fromEntries(top.map(([g, w]) => [g, w / z])), "inferred"]);
+    }
+    genreInf = { key, out };
+    return out;
+  }
+  function artistGenres(name) { const k = genreKnown(); return k.get(name) || genreInferred(k).get(name) || null; }
+  const artistGenreView = (name) => { const g = artistGenres(name); return g ? { genres: Object.entries(g[0]).sort((x, y) => y[1] - x[1]).map((x) => x[0]), src: g[1] } : { genres: [], src: null }; };
+  function genresView(q) {
+    const [f, t] = resolveRange(q), known = genreKnown(), inf = genreInferred(known), fam = new Map(), gen = new Map(), cover = { mb: 0, manual: 0, inferred: 0, unknown: 0 }, byArtist = new Map();
+    for (const p of slice(f, t)) { const e = byArtist.get(p.a) || byArtist.set(p.a, { ms: 0 }).get(p.a); e.ms += p.ms; }
+    for (const [a, { ms }] of byArtist) {
+      const g = known.get(a) || inf.get(a);
+      if (!g) { cover.unknown += ms; continue; }
+      const [vec, src] = g; cover[src] += ms;
+      for (const [n, sh] of Object.entries(vec)) {
+        gen.set(n, (gen.get(n) || 0) + ms * sh);
+        const fm = familyOf(n), e = fam.get(fm) || fam.set(fm, { ms: 0, inf: 0, artists: new Map() }).get(fm);
+        e.ms += ms * sh; if (src === "inferred") e.inf += ms * sh; e.artists.set(a, (e.artists.get(a) || 0) + ms * sh);
+      }
+    }
+    const known_ms = [...fam.values()].reduce((s, v) => s + v.ms, 0) || 1, total = Object.values(cover).reduce((s, v) => s + v, 0) || 1;
+    return {
+      families: [...fam].sort((x, y) => y[1].ms - x[1].ms).map(([name, v]) => ({ name, ms: Math.round(v.ms), share: v.ms / known_ms, inferred: v.inf / (v.ms || 1), artists: [...v.artists].sort((x, y) => y[1] - x[1]).slice(0, 3).map((x) => x[0]) })),
+      genres: [...gen].sort((x, y) => y[1] - x[1]).slice(0, 30).map(([name, ms]) => ({ name, ms: Math.round(ms), family: familyOf(name) })),
+      coverage: Object.fromEntries(Object.entries(cover).map(([k, v]) => [k, Math.round((v / total) * 1e4) / 1e4])),
+      looked_up: [...genres.values()].filter((r) => r.src !== "none").length, waiting: genreQ.length,
+      lookup: localStorage.getItem("encoreGenres") === "1" ? "on" : "off", can_lookup: true,
+    };
+  }
+  async function genreChange(o) {
+    const a = String(o.artist || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    if (o.lookup != null) { localStorage.setItem("encoreGenres", o.lookup ? "1" : "0"); if (o.lookup) fillGenres().catch(() => {}); touch(); return { lookup: o.lookup ? "on" : "off" }; }
+    if (!a) throw new Error("Which artist?");
+    const gs = [];
+    for (const g of o.genres || []) { const x = String(g).replace(/\s+/g, " ").trim().toLowerCase().slice(0, 40); if (x && !gs.includes(x)) gs.push(x); }
+    if (gs.length) genres.set(a, { g: gs.slice(0, 6).map((x) => [x, 1]), src: "manual", at: now() });
+    else if (genres.get(a) && genres.get(a).src === "manual") genres.delete(a);
+    saveGenresSoon();
+    return artistGenreView(a);
+  }
+  async function fillGenres() {   // opt-in: artist names are sent to MusicBrainz, a public music database, one at a time
+    if (genreFilling || localStorage.getItem("encoreGenres") !== "1") return;
+    genreFilling = true;
+    try {
+      for (let round = 0; round < 3000 && localStorage.getItem("encoreGenres") === "1"; round++) {
+        if (!genreQ.length) {
+          const ms = new Map(); for (const p of plays) ms.set(p.a, (ms.get(p.a) || 0) + p.ms);
+          genreQ = [...ms].sort((x, y) => y[1] - x[1]).slice(0, 1500).map((x) => x[0]).filter((a) => !genres.has(a) && a !== "Unknown");
+          if (!genreQ.length) break;
+        }
+        const name = genreQ.shift();
+        if (genres.has(name)) continue;
+        const norm = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, ""), mb = async (path) => { const r = await fetch("https://musicbrainz.org/ws/2/" + path + (path.includes("?") ? "&" : "?") + "fmt=json"); if (r.status === 503 || r.status === 429) throw new Error("busy"); if (!r.ok) throw new Error("mb " + r.status); return r.json(); };
+        try {
+          const d = await mb("artist/?query=" + encodeURIComponent('artist:"' + name.replace(/"/g, " ") + '"') + "&limit=5");
+          const hit = (d.artists || []).find((a) => (a.score || 0) >= 95 && norm(a.name || "") === norm(name));
+          let rows = [];
+          if (hit) {
+            await new Promise((ok) => setTimeout(ok, 1500));
+            const full = await mb("artist/" + hit.id + "?inc=genres+tags");
+            rows = (full.genres || []).sort((x, y) => y.count - x.count).slice(0, 6).map((g) => [g.name, g.count]);
+            if (!rows.length) rows = (full.tags || []).filter((t) => t.count > 0).sort((x, y) => y.count - x.count).slice(0, 5).map((t) => [t.name, t.count]);
+          }
+          genres.set(name, { g: rows, src: rows.length ? "mb" : "none", at: now() });
+          saveGenresSoon();
+        } catch (e) {
+          genreQ.unshift(name);
+          if (e.message === "busy") { await new Promise((ok) => setTimeout(ok, 300000)); continue; }
+          break;
+        }
+        await new Promise((ok) => setTimeout(ok, 5000));
+        while (document.visibilityState !== "visible") await new Promise((ok) => setTimeout(ok, 30000));
+      }
+    } finally { genreFilling = false; }
+  }
   function applyCredit(p) {
     const n = fixArtist(p.tid, p.t, p.a);
     if (n !== p.a) { p.oa = p.oa || p.a; p.a = n; }
@@ -131,8 +254,9 @@ const Local = (() => {
     offline = (await kvGet("offline")) || [];
     offlineGone = (await kvGet("offlineGone")) || [];
     const cr = (await kvGet("credits")) || {};
-    credits = { aliases: cr.aliases || {}, tracks: cr.tracks || [] };
+    credits = { aliases: cr.aliases || {}, tracks: cr.tracks || [], at: cr.at || 0 };
     feats = new Map(Object.entries((await kvGet("feats")) || {}));
+    genres = new Map(Object.entries((await kvGet("genres")) || {}));
     reindex();
     if ((await kvGet("dataV")) !== 2) {   // one-time repair: earlier versions counted Account data and live plays twice
       const basic = plays.filter((p) => p.src === "basic");
@@ -584,7 +708,7 @@ const Local = (() => {
       g.plays += p.st; g.ms += p.ms;
     }
     const featured = { plays: fall.plays, ms: fall.ms, tracks: fall.tracks.size, items: trackArt([...fg.values()].sort(byPlays).slice(0, 8)), weight: FEAT_W };
-    return { name, image: head.image, genres: [], total: tot, in_range: inr, featured, first: first ? { track_name: first.t, ts: first.ts, sure: first.ts >= knownFrom() } : null, rank, tracks,
+    return { name, image: head.image, genres: [], genre: artistGenreView(name), total: tot, in_range: inr, featured, first: first ? { track_name: first.t, ts: first.ts, sure: first.ts >= knownFrom() } : null, rank, tracks,
       history: series(tot.first_ts || now(), now() + 1, (p) => p.a === name) };
   };
   R.track = (q) => {
@@ -1139,6 +1263,7 @@ const Local = (() => {
       syncLB().catch(() => {});
       setInterval(() => { if (document.visibilityState === "visible") syncLB().catch(() => {}); }, 300000);
     }
+    setTimeout(() => fillGenres().catch(() => {}), 12000);   // only runs if the person switched genre lookup on
     if (!tok()) return;
     syncRecent().catch(() => {});
     setTimeout(() => fillFeats().catch(() => {}), 8000);
@@ -1346,7 +1471,18 @@ const Local = (() => {
       if (n !== p.a) { p.oa = p.a; p.a = n; changed++; }
       enrich(p);
     }
+    /* after a rename, the same play can be in twice: once under the old name (this device's copy) and once under the new
+       one (another device's copy, already fixed). Same song, same moment: keep one. */
+    const last = new Map(), drop = new Set();
+    for (const p of plays) {
+      if (p.src === "basic") continue;
+      const q = last.get(p.k);
+      if (q && Math.abs(p.ts - q.ts) <= 5) { const keep = q.src === "ext" && p.src !== "ext" ? q : p.src === "ext" && q.src !== "ext" ? p : p.ms > q.ms ? p : q; drop.add(keep === q ? p : q); last.set(p.k, keep); }
+      else last.set(p.k, p);
+    }
+    if (drop.size) plays = plays.filter((p) => !drop.has(p));
     reindex(); memo.clear();
+    rebuildCredits.deduped = drop.size;
     return changed;
   }
   function creditSuggestions() {
@@ -1371,12 +1507,18 @@ const Local = (() => {
   }
   const creditsView = () => ({
     aliases: Object.keys(credits.aliases).sort().map((f) => ({ from: f, to: credits.aliases[f], plays: plays.filter((p) => p.oa === f).length })),
-    tracks: credits.tracks, suggestions: creditSuggestions(),
+    tracks: credits.tracks, suggestions: creditSuggestions(), rules: { ...credits },
   });
   async function creditChange(o) {
     const clean = (x) => String(x || "").replace(/\s+/g, " ").trim().slice(0, 200);
-    const nw = { aliases: { ...credits.aliases }, tracks: [...credits.tracks] };
-    if (o.op === "alias") {
+    const nw = { aliases: { ...credits.aliases }, tracks: [...credits.tracks], at: now() };   // `at` lets devices sync the newest set of fixes
+    if (o.op === "replace") {   // another device's fixes (device sync): newer wins
+      const inc = o.rules || {}, at = +inc.at || 0;
+      if (at <= (credits.at || 0)) return { ...creditsView(), changed: 0 };
+      nw.aliases = {}; for (const [k, v] of Object.entries(inc.aliases || {})) if (clean(k) && clean(v) && clean(k) !== clean(v)) nw.aliases[clean(k)] = clean(v);
+      nw.tracks = (inc.tracks || []).map((t) => ({ track_id: clean(t.track_id) || null, title: clean(t.title), was: clean(t.was), artist: clean(t.artist) })).filter((t) => t.title && t.artist);
+      nw.at = at;
+    } else if (o.op === "alias") {
       const f = clean(o.from), t = clean(o.to);
       if (!f || !t || f === t) throw new Error("Pick two different names.");
       let x = t; const seen = new Set();
@@ -1412,6 +1554,8 @@ const Local = (() => {
     if (route === "local/lb/connect") return connectLB(q.user);
     if (route === "local/lb/sync") return { ok: true, added: await syncLB() };
     if (route === "local/lb/disconnect") { disconnectLB(); return { ok: true }; }
+    if (route === "genres") return opts.method === "POST" ? genreChange(JSON.parse(opts.body)) : genresView(q);
+    if (route === "credits/rules") return { rules: { ...credits } };
     if (route === "credits") return opts.method === "POST" ? creditChange(JSON.parse(opts.body)) : creditsView();
     if (route === "offline") return opts.method === "POST" ? offlineAdd(JSON.parse(opts.body)) : { sessions: offlineSessions() };
     if (route === "offline/delete") { const { id } = JSON.parse(opts.body); offline = offline.filter((s) => s.id !== id); offlineGone = [...new Set([...offlineGone, id])]; touch(); await kvSet("offline", offline); await kvSet("offlineGone", offlineGone); return { sessions: offlineSessions() }; }
