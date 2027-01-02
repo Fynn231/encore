@@ -1945,7 +1945,7 @@ def api_now(q):
             upsert_track(it)
             db().commit()
         out = {"playing": bool(d.get("is_playing")), "track_id": it["id"], "track_name": it["name"],
-               "artist_name": ", ".join(a["name"] for a in it.get("artists", [])), "album_name": it["album"]["name"],
+               "artist_name": ", ".join(a["name"] for a in it.get("artists", [])), "artists": [a["name"] for a in it.get("artists", [])], "album_name": it["album"]["name"],
                "image": sm, "image_lg": lg, "progress_ms": d.get("progress_ms") or 0, "duration_ms": it.get("duration_ms"),
                "device": (d.get("device") or {}).get("name"), "shuffle": d.get("shuffle_state"), "fetched_at": time.time()}
         tp = db().execute(f"SELECT SUM(ms_played>={STREAM_MS}) FROM plays WHERE song=?", (song_key(it["name"], (it.get("artists") or [{}])[0].get("name")),)).fetchone()[0]

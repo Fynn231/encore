@@ -354,8 +354,8 @@ function markLive() {
   document.querySelectorAll(".live-row").forEach((x) => x.classList.remove("live-row"));
   const n = S.now;
   if (!n || !n.playing || !n.track_name) return;
-  const a = "a:" + (n.artist_name || "").split(", ")[0], t = `t:${n.track_name}|${n.artist_name}`;
-  document.querySelectorAll("#topArtists [data-k], #topTracks [data-k]").forEach((x) => { if (x.dataset.k === a || x.dataset.k === t) x.classList.add("live-row"); });
+  const names = new Set(((n.artists && n.artists.length ? n.artists : (n.artist_name || "").split(", "))).map((x) => "a:" + x)), t = `t:${n.track_name}|${n.artist_name}`;
+  document.querySelectorAll("#topArtists [data-k], #topTracks [data-k]").forEach((x) => { if (names.has(x.dataset.k) || x.dataset.k === t) x.classList.add("live-row"); });   // every artist on the song is playing now, features too
   tickLive();
 }
 
@@ -388,7 +388,8 @@ function drawTopArtists(el, items) {
         <div class="rank">${j + 2}</div>${art(a.image, a.artist_name, "round")}
         <div style="min-width:0"><div class="t1">${esc(a.artist_name)}${moveBadge(j + 1, a.prev_rank)}</div>
           <div class="share"><i style="width:${(val(a) / max) * 100}%"></i></div></div>
-        <div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.ms) : fmt(a.plays)}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" : durTxt(a.ms)}${a.feat ? ` · ${featTxt(a)}` : ""}</div></div>
+        ${a.plays === 0 && a.feat ? `<div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.feat_ms) : fmt(a.feat)}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.feat) + " featured" : "featured · " + durTxt(a.feat_ms)}</div></div>`
+          : `<div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.ms) : fmt(a.plays)}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" : durTxt(a.ms)}${a.feat ? ` · ${featTxt(a)}` : ""}</div></div>`}
       </div>`).join("")}`;
 }
 
