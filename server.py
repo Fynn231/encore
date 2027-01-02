@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS artists(
 );
 CREATE INDEX IF NOT EXISTS artists_name ON artists(name);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS genres(artist TEXT PRIMARY KEY, data TEXT, src TEXT, fetched INTEGER);   -- src: mb | none | manual
 CREATE TABLE IF NOT EXISTS seeks(id INTEGER PRIMARY KEY, ts INTEGER, track_id TEXT, song TEXT, from_ms INTEGER, to_ms INTEGER);
 CREATE INDEX IF NOT EXISTS seeks_track ON seeks(track_id, ts);
 """
@@ -335,7 +336,7 @@ _CR = {"v": None}
 def credit_rules():
     if _CR["v"] is None:
         v = meta_get("credit_fixes", None) or {}
-        _CR["v"] = {"aliases": dict(v.get("aliases") or {}), "tracks": list(v.get("tracks") or [])}
+        _CR["v"] = {"aliases": dict(v.get("aliases") or {}), "tracks": list(v.get("tracks") or []), "at": int(v.get("at") or 0)}
     return _CR["v"]
 
 
@@ -411,15 +412,23 @@ def api_credits(q):
     r = credit_rules()
     c = db()
     al = [{"from": f, "to": t, "plays": c.execute("SELECT COUNT(*) FROM plays WHERE orig_artist=?", (f,)).fetchone()[0]} for f, t in sorted(r["aliases"].items())]
-    return {"aliases": al, "tracks": r["tracks"], "suggestions": credit_suggestions()}
+    return {"aliases": al, "tracks": r["tracks"], "suggestions": credit_suggestions(), "rules": credit_rules()}
 
 
 def credit_change(o):
     """Apply one POSTed change: {"op": "alias"|"track"|"remove_alias"|"remove_track", ...}."""
     op, r = o.get("op"), credit_rules()
-    new = {"aliases": dict(r["aliases"]), "tracks": list(r["tracks"])}
+    new = {"aliases": dict(r["aliases"]), "tracks": list(r["tracks"]), "at": int(time.time())}   # `at` lets devices sync the newest set of fixes
     clean = lambda x: re.sub(r"\s+", " ", str(x or "")).strip()[:200]
-    if op == "alias":
+    if op == "replace":   # another device's fixes (device sync): newer wins
+        inc = o.get("rules") or {}
+        at = int(inc.get("at") or 0)
+        if at <= r["at"]:
+            return dict(api_credits({}), changed=0)
+        new = {"aliases": {clean(k): clean(v) for k, v in (inc.get("aliases") or {}).items() if clean(k) and clean(v) and clean(k) != clean(v)},
+               "tracks": [{"track_id": clean(t.get("track_id")) or None, "title": clean(t.get("title")), "was": clean(t.get("was")), "artist": clean(t.get("artist"))}
+                          for t in (inc.get("tracks") or []) if clean(t.get("title")) and clean(t.get("artist"))], "at": at}
+    elif op == "alias":
         f, t = clean(o.get("from")), clean(o.get("to"))
         if not f or not t or f == t:
             raise ValueError("Pick two different names.")
@@ -987,7 +996,7 @@ def run_device_sync():
 
 
 def worker():
-    last_poll = last_lb = last_dev = last_live = last_feat = 0
+    last_poll = last_lb = last_dev = last_live = last_feat = last_gen = 0
     while True:
         try:
             if not DEMO and (read_json(CONFIG_PATH, {}) or {}).get("listenbrainz_user") and (
@@ -998,6 +1007,15 @@ def worker():
                 sync_due.clear()
                 last_dev = time.time()
                 run_device_sync()
+            if not DEMO and time.time() - last_gen >= 5:   # genres come from MusicBrainz, not Spotify, so they don't touch Spotify's quota
+                last_gen = time.time()
+                try:
+                    genre_fill()
+                except MBBusy:
+                    last_gen = time.time() + 300   # asked to slow down: leave it alone for 5 minutes
+                except Exception:
+                    last_gen = time.time() + 60
+                    traceback.print_exc()
             if not DEMO and sp.connected() and sp.client_id:
                 if time.time() - last_poll >= POLL_SECONDS or sync_now.is_set():
                     sync_now.clear()
@@ -1608,6 +1626,225 @@ def attach_artist_art(rows):
     return rows
 
 
+# ───────────────────────────── genres ─────────────────────────────
+# Spotify no longer gives genres to apps like this one, and nobody tags individual songs: genres belong to artists.
+# So encore works them out in layers, best first:
+#   manual     you typed them (artist page > Fix genres)
+#   mb         MusicBrainz's community genre votes, looked up slowly in the background
+#   inferred   for artists MusicBrainz knows nothing about: borrowed from the artists they share songs with (the same track
+#              credits them both) and the ones you play right next to them in a listening session
+# Specific genres ("chicago drill") are grouped into broad families for the overview. Keep GENRE_FAMILIES in sync with local.js.
+GENRE_FAMILIES = [
+    ("Hip-hop / Rap", ["hip hop", "hip-hop", "hiphop", "rap", "trap", "drill", "grime", "boom bap", "cloud rap", "phonk", "crunk", "plugg", "pluggnb", "rage"]),
+    ("R&B / Soul", ["r&b", "rnb", "soul", "funk", "quiet storm", "motown"]),
+    ("Gospel / Christian", ["gospel", "christian", "worship"]),
+    ("K-pop / J-pop / World", ["k-pop", "kpop", "j-pop", "jpop", "c-pop", "korean", "japanese", "mandopop", "cantopop", "bollywood", "world", "anime"]),
+    ("Latin", ["latin", "reggaeton", "salsa", "bachata", "cumbia", "corrido", "regional mexican", "urbano", "latino"]),
+    ("Reggae / Afro", ["reggae", "dancehall", "afrobeat", "afrobeats", "afro", "amapiano", "ska", "dub"]),
+    ("Country / Folk", ["country", "folk", "bluegrass", "americana", "singer-songwriter"]),
+    ("Jazz / Blues", ["jazz", "blues", "swing", "bebop"]),
+    ("Classical / Score", ["classical", "orchestra", "orchestral", "opera", "soundtrack", "score", "baroque", "piano", "video game", "easy listening"]),
+    ("Punk / Metal", ["punk", "metal", "hardcore", "screamo", "grindcore"]),
+    ("Electronic", ["electronic", "house", "techno", "edm", "dubstep", "trance", "drum and bass", "electro", "ambient", "hyperpop", "garage", "synthwave", "idm", "lo-fi", "lofi"]),
+    ("Rock / Alternative", ["rock", "indie", "alternative", "grunge", "shoegaze", "emo", "post-punk", "new wave", "britpop"]),
+    ("Pop", ["pop", "synth-pop", "synthpop", "dance-pop", "teen pop", "bubblegum", "disco"]),
+]
+_FAM_RE = [(n, re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(k) for k in kws) + r")(?![a-z0-9])")) for n, kws in GENRE_FAMILIES]
+_GN = {"v": None, "inf": None, "q": [], "qat": 0}
+GENRE_MIN_LINK = 6   # how much shared listening/credits an artist needs before encore will guess their genre
+
+
+def family_of(g):
+    g = g.lower()
+    for n, rx in _FAM_RE:
+        if rx.search(g):
+            return n
+    return "Other"
+
+
+def genre_known():
+    """{artist: (vector, src)} from the genres table; a vector is {genre: share} with the shares adding up to 1."""
+    if _GN["v"] is None:
+        out = {}
+        for r in db().execute("SELECT artist, data, src FROM genres"):
+            rows = json.loads(r["data"] or "[]")
+            tot = sum(w for _, w in rows) or 0
+            if rows and tot:
+                out[r["artist"]] = ({g: w / tot for g, w in rows}, r["src"])
+        _GN["v"] = out
+    return _GN["v"]
+
+
+def genre_inferred():
+    """Guess genres for artists without any, from who they're credited with and who they're played next to. Cached until
+    the listening data or the known genres change."""
+    known = genre_known()
+    key = (data_version(False), len(known), _GN.get("rv"))
+    if _GN["inf"] and _GN["inf"][0] == key:
+        return _GN["inf"][1]
+    links = {}
+
+    def link(a, b, w):
+        if a != b:
+            links.setdefault(a, {})[b] = links.setdefault(a, {}).get(b, 0) + w
+            links.setdefault(b, {})[a] = links.setdefault(b, {}).get(a, 0) + w
+    for r in db().execute("""SELECT t.artists, p.artist_name a, SUM(p.ms_played>=?) n FROM plays p JOIN tracks t ON t.id=p.track_id
+            WHERE json_array_length(t.artists)>1 GROUP BY p.track_id""", (STREAM_MS,)):   # credited on the same song
+        names = [alias_name(x) for x in json.loads(r["artists"]) if x]
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                link(a, b, 2 * min(r["n"] or 0, 15))
+    prev = None
+    for ts, a in db().execute("SELECT ts, artist_name FROM plays WHERE ms_played>=? ORDER BY ts", (STREAM_MS,)):   # played one after another
+        if prev and ts - prev[0] <= 900:
+            link(prev[1], a, 1)
+        prev = (ts, a)
+    out = {}
+    for a, nb in links.items():
+        if a in known:
+            continue
+        vec, tot = {}, 0
+        for b, w in nb.items():
+            if b in known:
+                tot += w
+                for g, share in known[b][0].items():
+                    vec[g] = vec.get(g, 0) + w * share
+        if tot >= GENRE_MIN_LINK and vec:
+            z = sum(vec.values())
+            top = sorted(vec.items(), key=lambda x: -x[1])[:4]
+            out[a] = ({g: w / z for g, w in top}, min(1.0, tot / 40))
+    _GN["inf"] = (key, out)
+    return out
+
+
+def artist_genres(name, known=None, inf=None):
+    """(vector, src) for one artist, or None. src: manual | mb | inferred."""
+    known = known if known is not None else genre_known()
+    k = known.get(name)
+    if k:
+        return k
+    i = (inf if inf is not None else genre_inferred()).get(name)
+    return (i[0], "inferred") if i else None
+
+
+class MBBusy(Exception):
+    pass
+
+
+def mb_get(path):
+    req = urllib.request.Request("https://musicbrainz.org/ws/2/" + path + ("&" if "?" in path else "?") + "fmt=json",
+                                 headers={"User-Agent": "encore-genres/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code in (429, 503):
+            raise MBBusy()
+        raise
+
+
+def genre_save(artist, rows, src):
+    with write_lock:
+        db().execute("INSERT OR REPLACE INTO genres VALUES(?,?,?,?)", (artist, json.dumps(rows), src, int(time.time())))
+        db().commit()
+    _GN["v"] = None
+    _GN["rv"] = (_GN.get("rv") or 0) + 1
+    _cache.clear()
+
+
+def genre_fill():
+    """Look up one artist on MusicBrainz (most listened first). Called every few seconds from the worker."""
+    if time.time() - _GN["qat"] > 3600 or not _GN["q"]:
+        have = {r[0] for r in db().execute("SELECT artist FROM genres")}
+        _GN["q"] = [r[0] for r in db().execute("SELECT artist_name FROM plays GROUP BY artist_name ORDER BY SUM(ms_played) DESC LIMIT 1500") if r[0] not in have and r[0] != "Unknown"]
+        _GN["qat"] = time.time()
+    while _GN["q"]:
+        name = _GN["q"].pop(0)
+        if db().execute("SELECT 1 FROM genres WHERE artist=?", (name,)).fetchone():
+            continue
+        norm = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
+        try:
+            d = mb_get("artist/?query=" + urllib.parse.quote('artist:"%s"' % name.replace('"', " ")) + "&limit=5")
+            hit = next((a for a in d.get("artists", []) if a.get("score", 0) >= 95 and norm(a.get("name", "")) == norm(name)), None)
+            rows = []
+            if hit:
+                time.sleep(1.5)
+                full = mb_get("artist/" + hit["id"] + "?inc=genres+tags")
+                rows = [[g["name"], g["count"]] for g in sorted(full.get("genres") or [], key=lambda g: -g["count"])[:6]]
+                if not rows:
+                    rows = [[t["name"], t["count"]] for t in sorted(full.get("tags") or [], key=lambda t: -t["count"])[:5] if t["count"] > 0]
+        except MBBusy:
+            _GN["q"].insert(0, name)
+            raise
+        genre_save(name, rows, "mb" if rows else "none")
+        return len(_GN["q"])
+    return 0
+
+
+@cached
+def api_genres(q):
+    """Your listening by genre family and by specific genre, and how much of it is sourced vs guessed."""
+    f, t = resolve_range(q)
+    fam, gen, cover = {}, {}, {"mb": 0, "manual": 0, "inferred": 0, "unknown": 0}
+    known = genre_known()
+    inf = genre_inferred()
+    for r in db().execute("SELECT artist_name a, SUM(ms_played) ms, SUM(ms_played>=?) plays FROM plays WHERE ts>=? AND ts<? GROUP BY artist_name", (STREAM_MS, f, t)):
+        ms, a = r["ms"] or 0, r["a"]
+        g = artist_genres(a, known, inf)
+        if not g:
+            cover["unknown"] += ms
+            continue
+        vec, src = g
+        cover[src] += ms
+        for name, share in vec.items():
+            gen[name] = gen.get(name, 0) + ms * share
+            fm = family_of(name)
+            e = fam.setdefault(fm, {"ms": 0, "by": {}, "artists": {}})
+            e["ms"] += ms * share
+            e["by"][src] = e["by"].get(src, 0) + ms * share
+            e["artists"][a] = e["artists"].get(a, 0) + ms * share
+    known_ms = sum(v["ms"] for v in fam.values()) or 1
+    families = [{"name": n, "ms": round(v["ms"]), "share": v["ms"] / known_ms,
+                 "inferred": (v["by"].get("inferred", 0)) / (v["ms"] or 1),
+                 "artists": [a for a, _ in sorted(v["artists"].items(), key=lambda x: -x[1])[:3]]}
+                for n, v in sorted(fam.items(), key=lambda x: -x[1]["ms"])]
+    total = sum(cover.values()) or 1
+    queued = len(_GN["q"])
+    return {"families": families, "genres": [{"name": n, "ms": round(v), "family": family_of(n)} for n, v in sorted(gen.items(), key=lambda x: -x[1])[:30]],
+            "coverage": {k: round(v / total, 4) for k, v in cover.items()}, "looked_up": db().execute("SELECT COUNT(*) FROM genres WHERE src!='none'").fetchone()[0],
+            "waiting": queued}
+
+
+def genre_change(o):
+    """POST /api/genres {artist, genres: ["a", "b"]} sets them by hand; an empty list removes the hand-set genres."""
+    a = re.sub(r"\s+", " ", str(o.get("artist") or "")).strip()[:200]
+    if not a:
+        raise ValueError("Which artist?")
+    gs = []
+    for g in o.get("genres") or []:
+        g = re.sub(r"\s+", " ", str(g)).strip().lower()[:40]
+        if g and g not in gs:
+            gs.append(g)
+    gs = gs[:6]
+    if gs:
+        genre_save(a, [[g, 1] for g in gs], "manual")
+    else:
+        with write_lock:
+            db().execute("DELETE FROM genres WHERE artist=? AND src='manual'", (a,))
+            db().commit()
+        _GN["v"] = None
+        _GN["rv"] = (_GN.get("rv") or 0) + 1
+        _cache.clear()
+    return artist_genres_view(a)
+
+
+def artist_genres_view(name):
+    g = artist_genres(name)
+    if not g:
+        return {"genres": [], "src": None}
+    return {"genres": [k for k, _ in sorted(g[0].items(), key=lambda x: -x[1])], "src": g[1]}
+
+
 FEAT_W = 0.5   # a featured artist counts as half a stream in rankings; Spotify says primary artists get "more weight" but doesn't publish the ratio
 
 
@@ -1889,7 +2126,8 @@ def api_artist(q):
     hist = series(mn, int(time.time()) + 1, "AND artist_name=?", (name,))
     head = attach_artist_art([{"artist_name": name}])[0]
     return {"name": name, "image": head.get("image"), "genres": head.get("genres"), "total": tot, "in_range": inr,
-            "first": {**dict(first), "sure": first["ts"] >= known_from()} if first else None, "rank": rank, "tracks": tracks, "featured": featured, "history": hist}
+            "first": {**dict(first), "sure": first["ts"] >= known_from()} if first else None, "rank": rank, "tracks": tracks, "featured": featured, "history": hist,
+            "genre": artist_genres_view(name)}
 
 
 def api_track(q):
@@ -2481,6 +2719,8 @@ ROUTES = {
     "/api/insights": api_insights, "/api/artist": api_artist, "/api/track": api_track, "/api/search": api_search,
     "/api/offline": lambda q: {"sessions": offline_sessions()},
     "/api/credits": api_credits,
+    "/api/credits/rules": lambda q: {"rules": credit_rules()},
+    "/api/genres": api_genres,
     "/api/prefs": lambda q: {"prefs": meta_get("prefs")},
     "/api/devsync": lambda q: {"background": bool(NODE), "on": bool((read_json(CONFIG_PATH, {}) or {}).get("sync_code")), "last": meta_get("devsync")},
     "/api/day": api_day, "/api/play/race": api_play_race, "/api/play/period": api_play_period, "/api/play/months": api_play_months, "/api/play/rewind": api_play_rewind, "/api/play/moments": api_play_moments,
@@ -2585,6 +2825,11 @@ class Handler(BaseHTTPRequestHandler):
                 res = import_bytes(name, body)
                 sync_now.set()
                 return self.send(200, res)
+            if u.path == "/api/genres":
+                try:
+                    return self.send(200, genre_change(json.loads(body or b"{}")))
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
             if u.path == "/api/credits":
                 try:
                     return self.send(200, credit_change(json.loads(body or b"{}")))
@@ -2670,7 +2915,12 @@ def main():
         return
     if DEMO:
         build_demo()
-    elif not meta_get("live_capped"):   # one-time: shorten old live plays that were logged at full song length
+    else:
+        v = meta_get("credit_fixes", None) or {}
+        if (v.get("aliases") or v.get("tracks")) and not v.get("at"):   # fixes made before devices could sync them: stamp them now
+            meta_set("credit_fixes", dict(v, at=int(time.time())))
+            _CR["v"] = None
+    if not DEMO and not meta_get("live_capped"):   # one-time: shorten old live plays that were logged at full song length
         with write_lock:
             n = cap_live(db())
             db().commit()

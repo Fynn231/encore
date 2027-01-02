@@ -48,4 +48,18 @@ assert.strictEqual(c.prefs.theme, "rose");
 const old = device([play(1700000200)], null); old.hook = null;
 old.sync = () => SyncCore.run({ url: "http://relay", code: "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ23", api: old.api, state: old.state, fetcher });
 await old.sync();
+// artist-name fixes travel too: the newest set wins on every device
+const withFixes = (d, rules) => {
+  d.rules = rules;
+  d.hook2 = { get: async () => d.rules, set: async (r) => { d.rules = r; } };
+  d.sync = () => SyncCore.run({ url: "http://relay", code: "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ23", api: d.api, state: d.state, prefs: d.hook, credits: d.hook2, fetcher });
+  return d;
+};
+const x = withFixes(device([play(1700000300)], { theme: "rose", icon: "bars", at: 200 }), { aliases: { THEME: "Trent Mason" }, tracks: [], at: 500 });
+const y = withFixes(device([play(1700000400)], { theme: "rose", icon: "bars", at: 200 }), { aliases: {}, tracks: [], at: 0 });
+await x.sync(); await y.sync(); await x.sync();
+assert.deepStrictEqual(y.rules, { aliases: { THEME: "Trent Mason" }, tracks: [], at: 500 }, "Y should take X's fixes");
+y.rules = { aliases: {}, tracks: [], at: 900 };   // Y removes them later
+await y.sync(); await x.sync();
+assert.deepStrictEqual(x.rules.aliases, {}, "X should take the newer (empty) set");
 console.log("prefs sync ok");

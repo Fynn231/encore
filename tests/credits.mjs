@@ -36,4 +36,13 @@ await L.handle("/api/credits", { method: "POST", body: JSON.stringify({ op: "tra
 eq([(await names())["tn-shi"], (await names())["Wrong Artist"]], [2, undefined], "track fix");
 await L.handle("/api/credits", { method: "POST", body: JSON.stringify({ op: "remove_track", track_id: "r1", title: "Revival", was: "Wrong Artist" }) });
 eq([(await names())["Wrong Artist"], (await names())["tn-shi"]], [2, undefined], "track undo");
+// a device that still has the old name receives the other device's copies of the same plays (already renamed): no double counting once the fixes arrive
+await load([play(nowS + 50000, "Dup Song", "OldName", "d1"), play(nowS + 51000, "Dup Song", "OldName", "d1")]);
+await load([play(nowS + 50000, "Dup Song", "NewName", "d1"), play(nowS + 51000, "Dup Song", "NewName", "d1")]);
+eq([(await names())["OldName"], (await names())["NewName"]], [2, 2], "duplicates before the fixes arrive");
+await L.handle("/api/credits", { method: "POST", body: JSON.stringify({ op: "replace", rules: { aliases: { OldName: "NewName" }, tracks: [], at: 2000000000 } }) });
+eq([(await names())["OldName"], (await names())["NewName"]], [undefined, 2], "the duplicates collapse when the fixes arrive");
+await L.handle("/api/credits", { method: "POST", body: JSON.stringify({ op: "replace", rules: { aliases: {}, tracks: [], at: 1999999999 } }) });
+eq((await names())["NewName"], 2, "older fixes are ignored");
+eq((await L.handle("/api/credits/rules")).rules.at, 2000000000, "rules carry their time");
 console.log("credits (website) ok");

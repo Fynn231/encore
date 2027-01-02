@@ -10,9 +10,11 @@ node tests/duel_relay.mjs
 python3 -I tests/live_poll.py "$(mktemp -d)"
 python3 -I tests/cap_live.py "$(mktemp -d)"
 python3 -I tests/feats.py "$(mktemp -d)"
+python3 -I tests/genres.py "$(mktemp -d)"
 python3 -I tests/credits.py "$(mktemp -d)"
 node tests/credits.mjs
 node tests/feats.mjs
+node tests/genres.mjs
 WORK=$(mktemp -d)
 python3 -I tests/engines_py.py "$WORK"
 node tests/engines_js.mjs "$WORK"

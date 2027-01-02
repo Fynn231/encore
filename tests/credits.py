@@ -54,4 +54,11 @@ s.credit_change({"op": "track", "track_id": "r1", "title": "Revival", "was": "Wr
 assert names().get("tn-shi") == 2 and "Wrong Artist" not in names(), names()
 s.credit_change({"op": "remove_track", "track_id": "r1", "title": "Revival", "was": "Wrong Artist"})
 assert names().get("Wrong Artist") == 2 and "tn-shi" not in names()
+# another device's fixes arrive (device sync): the newer set wins, an older one is ignored
+rules = {"aliases": {"THEME": "Trent Mason"}, "tracks": [], "at": 2_000_000_000}
+s.credit_change({"op": "replace", "rules": rules})
+assert names() == {"Trent Mason": 8, "Somebody Else": 1, "Wrong Artist": 2}, names()
+s.credit_change({"op": "replace", "rules": {"aliases": {}, "tracks": [], "at": 1_999_999_999}})
+assert names().get("Trent Mason") == 8, "an older set of fixes is ignored"
+assert s.api_credits({})["rules"]["at"] == 2_000_000_000
 print("credits ok")

@@ -642,9 +642,46 @@ async function loadAllInner() {
   renderTopArtists(ta.items); renderTopTracks(tt.items); renderAlbums(al.items);
   renderClock(clock.grid); renderSide(ins); renderInsights(ins); renderRecent(rec.items);
   renderCalYears(yrs.years); renderNow();
-  loadFresh(); loadSpTop(); loadOffline(); loadVibe(); loadRewind();
+  loadFresh(); loadSpTop(); loadOffline(); loadVibe(); loadRewind(); loadGenres();
   loadCalendar();
 }
+
+/* ── genres: sourced from MusicBrainz or by you, otherwise guessed from who an artist is credited and played with ── */
+async function loadGenres() {
+  const el = $("#genres"), range = S.range;
+  try {
+    const g = await api(`/api/genres?${q()}`);
+    if (range !== S.range) return;
+    const cov = g.coverage || {}, pct = (x) => Math.round((x || 0) * 100);
+    if (!g.families.length) {
+      el.innerHTML = g.lookup === "off"
+        ? `<p class="sub">Spotify doesn't share genres with apps like this any more, so encore looks them up on MusicBrainz, a public music database. That sends your artists' names there, one at a time, in the background.</p><div class="p-actions"><button class="btn" data-gn="lookup">Look up my genres</button></div>`
+        : `<p class="sub">Looking up your artists on MusicBrainz in the background${g.waiting ? ` · ${fmt(g.waiting)} to go` : ""}. Genres show up here as they come in.</p>`;
+      $("#genresSub").textContent = "";
+      return;
+    }
+    $("#genresSub").textContent = `${pct((cov.mb || 0) + (cov.manual || 0))}% from MusicBrainz or you · ${pct(cov.inferred)}% guessed from who you hear them with · ${pct(cov.unknown)}% unknown`;
+    const top = g.families.slice(0, 8), max = top[0].share || 1;
+    el.innerHTML = `<div class="gfams">${top.map((f) => `<div class="gfam"><div class="gn">${esc(f.name)}${f.inferred > 0.5 ? ` <span class="guess" title="Mostly guessed from the artists they're credited or played with">guessed</span>` : ""}</div>
+        <div class="share"><i style="width:${(f.share / max) * 100}%"></i></div><div class="gp">${Math.round(f.share * 100)}%</div>
+        <div class="gs">${f.artists.map(esc).join(" · ")}</div></div>`).join("")}</div>
+      <div class="gchips">${g.genres.slice(0, 14).map((x) => `<span>${esc(x.name)}</span>`).join("")}</div>
+      ${g.waiting ? `<p class="sub" style="margin-top:10px">Still looking up ${fmt(g.waiting)} more artists.</p>` : ""}`;
+  } catch { el.innerHTML = ""; }
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("[data-gn]");
+  if (!b) return;
+  if (b.dataset.gn === "lookup") { await api("/api/genres", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lookup: true }) }); toast("Looking up your genres in the background."); loadGenres(); }
+  if (b.dataset.gn === "fix") {
+    const name = b.dataset.name, cur = b.dataset.cur || "";
+    const v = prompt(`Genres for ${name}, separated by commas. Leave it empty to go back to the automatic ones.`, cur);
+    if (v == null) return;
+    await api("/api/genres", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ artist: name, genres: v.split(",") }) });
+    toast(v.trim() ? "Genres saved." : "Back to the automatic genres.");
+    openArtist(name); loadGenres();
+  }
+});
 
 async function refreshList(kind) {
   const r = await api(`/api/top?kind=${kind}${kind === "artists" ? "&feats=1" : ""}&limit=${S.expanded[kind] ? 50 : 10}&sort=${S.sort[kind]}&${q()}`);
@@ -742,7 +779,8 @@ async function openArtist(name) {
         <div class="kpi"><div class="label">In this range</div><div class="value">${fmt(a.in_range.plays)}</div></div>
       </div>
       ${a.first ? `<div class="firstlisten">${!a.first.sure ? `You were already playing <b>${esc(a.name)}</b> when your history here begins. Last played ${ago(a.total.last_ts)}.` : `You first heard <b>${esc(a.name)}</b> on <b>${dateFmt(a.first.ts, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b> with “${esc(a.first.track_name)}”, ${fmt(daysAgo)} days ago. Last played ${ago(a.total.last_ts)}.`}</div>` : ""}
-      <div class="fixrow"><button class="btn ghost" data-cr="aka" data-name="${esc(a.name)}">Also known as…</button></div>
+      ${a.genre && a.genre.genres.length ? `<div class="gchips">${a.genre.genres.map((x) => `<span>${esc(x)}</span>`).join("")}${a.genre.src === "inferred" ? `<em class="guess" title="Guessed from the artists they're credited or played with">guessed</em>` : ""}</div>` : ""}
+      <div class="fixrow"><button class="btn ghost" data-cr="aka" data-name="${esc(a.name)}">Also known as…</button> <button class="btn ghost" data-gn="fix" data-name="${esc(a.name)}" data-cur="${esc(a.genre && a.genre.src === "manual" ? a.genre.genres.join(", ") : "")}">Fix genres…</button></div>
       <div><h3>Your history with ${esc(a.name)}</h3><div class="d-chart" id="dchart"></div></div>
       ${a.featured && a.featured.plays ? `<div class="featnote">Also on <b>${fmt(a.featured.plays)}</b> ${a.featured.plays === 1 ? "stream" : "streams"} of other artists' songs (${fmt(a.featured.tracks)} ${a.featured.tracks === 1 ? "song" : "songs"}). In rankings each counts as half a stream: Spotify says lead artists get more weight than features, but doesn't publish the ratio.</div>` : ""}
       <div><h3>Your top tracks · ${fmt(a.total.tracks)} played</h3>
