@@ -372,7 +372,8 @@ function renderTopArtists(items) {
   if (!items.length) return (el.innerHTML = `<div class="empty">No listening in this range.</div>`);
   animateList(el, `${S.range}|${S.sort.artists}|${S.expanded.artists}`, () => drawTopArtists(el, items));
 }
-const featTxt = (a) => (a.feat ? `+${fmt(a.feat)} featured` : "");
+const featTxt = (a) => (a.feat ? `(+${fmt(a.feat)} featured)` : "");
+const featN = (n) => `<small class="fparen">(${n})</small>`;   // featured plays: in parentheses and smaller, so they don't read as lead-artist streams
 function drawTopArtists(el, items) {
   const val = (a) => (a.score != null ? a.score : a[S.sort.artists]), max = val(items[0]) || 1;
   const [a0, ...rest] = items;
@@ -381,15 +382,15 @@ function drawTopArtists(el, items) {
     <div class="spot" data-k="a:${esc(a0.artist_name)}" data-artist-open="${esc(a0.artist_name)}">
       <div class="spot-bg" style="${a0.image ? `background-image:url('${esc(a0.image)}')` : `background:${placeholderBg(a0.artist_name)}`}"></div>
       <div class="rank-big">1</div>
-      <div><h3>${esc(a0.artist_name)}</h3><p>${fmt(a0.plays)} streams${a0.feat ? " · " + featTxt(a0) : ""} · ${fmtMin(a0.ms)} min · ${fmt(a0.tracks)} tracks${a0.genres && a0.genres.length ? " · " + esc(a0.genres.slice(0, 2).join(", ")) : ""}</p></div>
+      <div><h3>${esc(a0.artist_name)}</h3><p>${fmt(a0.plays)} streams${a0.feat ? " " + featTxt(a0) : ""} · ${fmtMin(a0.ms)} min · ${fmt(a0.tracks)} tracks${a0.genres && a0.genres.length ? " · " + esc(a0.genres.slice(0, 2).join(", ")) : ""}</p></div>
     </div>
     ${shown.map((a, j) => `
       <div class="row" data-k="a:${esc(a.artist_name)}" data-artist-open="${esc(a.artist_name)}">
         <div class="rank">${j + 2}</div>${art(a.image, a.artist_name, "round")}
         <div style="min-width:0"><div class="t1">${esc(a.artist_name)}${moveBadge(j + 1, a.prev_rank)}</div>
           <div class="share"><i style="width:${(val(a) / max) * 100}%"></i></div></div>
-        ${a.plays === 0 && a.feat ? `<div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.feat_ms) : fmt(a.feat)}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.feat) + " featured" : "featured · " + durTxt(a.feat_ms)}</div></div>`
-          : `<div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.ms) : fmt(a.plays)}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" : durTxt(a.ms)}${a.feat ? ` · ${featTxt(a)}` : ""}</div></div>`}
+        ${a.plays === 0 && a.feat ? `<div class="metric"><div class="m1">${S.sort.artists === "ms" ? `<small class="fparen">(${durTxt(a.feat_ms)})</small>` : featN(fmt(a.feat))}</div><div class="m2">${S.sort.artists === "ms" ? `${featN(fmt(a.feat))} featured` : `featured · ${durTxt(a.feat_ms)}`}</div></div>`
+          : `<div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.ms) : fmt(a.plays)}${a.feat && S.sort.artists !== "ms" ? " " + featN("+" + fmt(a.feat)) : ""}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" + (a.feat ? " " + featN("+" + fmt(a.feat)) : "") : durTxt(a.ms)}</div></div>`}
       </div>`).join("")}`;
 }
 
