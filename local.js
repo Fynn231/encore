@@ -54,6 +54,54 @@ const Local = (() => {
     while (Object.prototype.hasOwnProperty.call(credits.aliases, artist) && !seen.has(artist)) { seen.add(artist); artist = credits.aliases[artist]; }
     return artist;
   }
+  /* Every artist on a track (tid -> names), so featured artists get credit like Spotify's Wrapped gives them. Live plays
+     bring the list with them; fillFeats() looks up older tracks a batch at a time (see feat_fill in server.py). */
+  let feats = new Map(), featsT, featsOff = localStorage.getItem("encoreFeatsOff") === "1", featFilling = false;
+  const FEAT_W = 0.5;   // a featured artist counts as half a stream; Spotify doesn't publish its ratio
+  function saveFeatsSoon() { touch(); clearTimeout(featsT); featsT = setTimeout(() => kvSet("feats", Object.fromEntries(feats)), 1500); }
+  function aliasName(n) {
+    const seen = new Set();
+    while (Object.prototype.hasOwnProperty.call(credits.aliases, n) && !seen.has(n)) { seen.add(n); n = credits.aliases[n]; }
+    return n;
+  }
+  function featCredits(rows) {   // name -> { plays, ms, _t }
+    const out = new Map();
+    for (const p of rows) {
+      const names = p.tid && feats.get(p.tid);
+      if (!names || names.length < 2) continue;
+      for (const n0 of names) {
+        const n = aliasName(n0);
+        if (!n || n.toLowerCase() === p.a.toLowerCase() || n0.toLowerCase() === p.a.toLowerCase()) continue;
+        const o = out.get(n) || out.set(n, { plays: 0, ms: 0, _t: new Set() }).get(n);
+        o.plays += p.st; o.ms += p.ms; o._t.add(p.k);
+      }
+    }
+    return out;
+  }
+  async function fillFeats() {
+    if (featFilling || featsOff || !tok()) return;
+    featFilling = true;
+    try {
+      for (let round = 0; round < 400; round++) {
+        const n = new Map();
+        for (const p of plays) if (p.tid && !feats.has(p.tid) && !String(p.tid).startsWith("demo")) n.set(p.tid, (n.get(p.tid) || 0) + 1);
+        const ids = [...n].sort((a, b) => b[1] - a[1]).slice(0, 50).map((x) => x[0]);
+        if (!ids.length) break;
+        let got;
+        try { got = ((await spGet("/tracks?ids=" + ids.join(","))) || {}).tracks || []; }
+        catch (e) {
+          if (e.status === 403 || e.status === 404) { featsOff = true; localStorage.setItem("encoreFeatsOff", "1"); }
+          if (e.status !== 400) break;
+          got = [];
+        }
+        for (const t of got) if (t && t.id) feats.set(t.id, (t.artists || []).map((a) => a.name).filter(Boolean));
+        for (const id of ids) if (!feats.has(id)) feats.set(id, []);   // unknown to Spotify: done, don't ask again
+        saveFeatsSoon();
+        await new Promise((ok) => setTimeout(ok, 15000));   // gently: Spotify rate-limits the whole app, shared with everyone using it
+        while (document.visibilityState !== "visible") await new Promise((ok) => setTimeout(ok, 30000));
+      }
+    } finally { featFilling = false; }
+  }
   function applyCredit(p) {
     const n = fixArtist(p.tid, p.t, p.a);
     if (n !== p.a) { p.oa = p.oa || p.a; p.a = n; }
@@ -84,6 +132,7 @@ const Local = (() => {
     offlineGone = (await kvGet("offlineGone")) || [];
     const cr = (await kvGet("credits")) || {};
     credits = { aliases: cr.aliases || {}, tracks: cr.tracks || [] };
+    feats = new Map(Object.entries((await kvGet("feats")) || {}));
     reindex();
     if ((await kvGet("dataV")) !== 2) {   // one-time repair: earlier versions counted Account data and live plays twice
       const basic = plays.filter((p) => p.src === "basic");
@@ -452,7 +501,18 @@ const Local = (() => {
     const [f, t] = resolveRange(q), kind = q.kind || "tracks", lim = Math.min(+q.limit || 50, 200), sort = q.sort === "ms" ? byMs : byPlays;
     const rows = slice(f, t), pr = prevRanks(kind, f, t);
     let items;
-    if (kind === "artists") items = artistArt(topArtists(rows).sort(sort).slice(0, lim)).map((r) => ({ ...r, prev_rank: pr.get(r.artist_name) || null }));
+    if (kind === "artists" && q.feats === "1") {   // rank by streams + half a stream for every featured play
+      const all = topArtists(rows), by = new Map(all.map((r) => [r.artist_name, r]));
+      for (const [n, v] of featCredits(rows)) {
+        let r = by.get(n);
+        if (!r) { r = { artist_name: n, plays: 0, ms: 0, tracks: 0 }; by.set(n, r); all.push(r); }
+        r.feat = v.plays; r.feat_ms = v.ms;
+      }
+      const byMs = q.sort === "ms";
+      for (const r of all) { r.feat = r.feat || 0; r.feat_ms = r.feat_ms || 0; r.score = byMs ? r.ms + FEAT_W * r.feat_ms : r.plays + FEAT_W * r.feat; }
+      all.sort((a, b) => b.score - a.score || (byMs ? b.plays - a.plays : b.ms - a.ms));
+      items = artistArt(all.slice(0, lim)).map((r) => ({ ...r, prev_rank: pr.get(r.artist_name) || null }));
+    } else if (kind === "artists") items = artistArt(topArtists(rows).sort(sort).slice(0, lim)).map((r) => ({ ...r, prev_rank: pr.get(r.artist_name) || null }));
     else if (kind === "albums") items = trackArt(group(rows, (p) => (p.al ? p.al + "|" + p.a : null), (p) => ({ album_name: p.al, artist_name: p.a, track_id: null, plays: 0, ms: 0, _s: new Set(), _f: new Set() }),
         (g, p) => { g._s.add(p.k); if (p.st) g._f.add(p.k); g.plays += p.st; g.ms += p.ms; if (p.tid && (!g.track_id || p.tid > g.track_id)) g.track_id = p.tid; }).filter((g) => g._s.size > 1).sort(sort).slice(0, lim).map((g) => clean({ ...g, songs: g._f.size })))
       .map((r) => ({ ...r, prev_rank: pr.get(r.album_name + "|" + r.artist_name) || null }));
@@ -514,7 +574,17 @@ const Local = (() => {
     const rank = topArtists(plays).filter((a) => a.plays > tot.plays).length + 1;
     const tracks = trackArt(topTracks(mine).sort(byPlays).slice(0, 12).map(clean));
     const head = artistArt([{ artist_name: name }])[0];
-    return { name, image: head.image, genres: [], total: tot, in_range: inr, first: first ? { track_name: first.t, ts: first.ts, sure: first.ts >= knownFrom() } : null, rank, tracks,
+    const names = new Set([name, ...Object.keys(credits.aliases).filter((k) => aliasName(k) === name)]), fg = new Map();
+    const fall = { plays: 0, ms: 0, tracks: new Set() };
+    for (const p of plays) {
+      const nm = p.tid && feats.get(p.tid);
+      if (!nm || nm.length < 2 || p.a.toLowerCase() === name.toLowerCase() || !nm.some((n) => names.has(n))) continue;
+      fall.plays += p.st; fall.ms += p.ms; fall.tracks.add(p.k);
+      const g = fg.get(p.k) || fg.set(p.k, { track_id: p.tid, track_name: p.t, artist_name: p.a, plays: 0, ms: 0, first_ts: p.ts }).get(p.k);
+      g.plays += p.st; g.ms += p.ms;
+    }
+    const featured = { plays: fall.plays, ms: fall.ms, tracks: fall.tracks.size, items: trackArt([...fg.values()].sort(byPlays).slice(0, 8)), weight: FEAT_W };
+    return { name, image: head.image, genres: [], total: tot, in_range: inr, featured, first: first ? { track_name: first.t, ts: first.ts, sure: first.ts >= knownFrom() } : null, rank, tracks,
       history: series(tot.first_ts || now(), now() + 1, (p) => p.a === name) };
   };
   R.track = (q) => {
@@ -1046,12 +1116,14 @@ const Local = (() => {
         if (!t || !t.id) continue;
         const img = smallImg((t.album || {}).images);
         if (img) art.set(t.id, img);
+        if (t.artists && t.artists.length) feats.set(t.id, t.artists.map((a) => a.name).filter(Boolean));
         incoming.push({ ts: Math.floor(Date.parse(it.played_at) / 1000), tid: t.id, t: t.name, a: (t.artists[0] || {}).name || "Unknown", al: (t.album || {}).name || null,
           ms: t.duration_ms || 0, sk: null, sh: null, pl: null, src: "api" });
       }
       if (plays.some((p) => p.src === "demo")) plays = plays.filter((p) => p.src !== "demo");
       const r = merge(incoming);
-      await save(); saveArtSoon();
+      await save(); saveArtSoon(); saveFeatsSoon();
+      fillFeats().catch(() => {});
       localStorage.setItem("encoreLastSync", JSON.stringify({ at: now(), added: r.added, error: null }));
       if (r.added) dispatchEvent(new Event("encore:art"));
       return r.added;
@@ -1069,6 +1141,7 @@ const Local = (() => {
     }
     if (!tok()) return;
     syncRecent().catch(() => {});
+    setTimeout(() => fillFeats().catch(() => {}), 8000);
     setInterval(() => { if (document.visibilityState === "visible") syncRecent().catch(() => {}); }, 120000);
     document.addEventListener("visibilitychange", () => {
       const ls = JSON.parse(localStorage.getItem("encoreLastSync") || "null");
