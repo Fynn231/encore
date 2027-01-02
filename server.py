@@ -786,6 +786,25 @@ def import_bytes(name, blob):
     return totals
 
 
+def cap_live(c, since=0):
+    """Spotify's history gives the time a play ENDED, not how long it ran, so live plays carry the full song length even
+    when it was skipped. A play can't have lasted longer than the time since the one before it ended: cap to that.
+    (Export plays have real listening time and are never touched.) Returns how many plays got shorter."""
+    rows = c.execute("SELECT id, ts, ms_played, source FROM plays WHERE ts>=? ORDER BY ts, id",
+                     (c.execute("SELECT COALESCE(MAX(ts),0) FROM plays WHERE ts<?", (since,)).fetchone()[0],)).fetchall()
+    fixes, prev = [], None
+    for r in rows:
+        if prev is not None and r["source"] in ("api", "lb") and r["ts"] >= since:
+            gap = max(1000, (r["ts"] - prev) * 1000)
+            if r["ms_played"] > gap:
+                fixes.append((gap, r["id"]))
+        prev = r["ts"]
+    if fixes:
+        c.executemany("UPDATE plays SET ms_played=? WHERE id=?", fixes)
+        _cache.clear()
+    return len(fixes)
+
+
 def sync_recent():
     """Pull the last 50 plays from Spotify and store new ones."""
     data = sp.get("/me/player/recently-played", {"limit": 50})
@@ -804,6 +823,7 @@ def sync_recent():
                 "source": "api",
             })
             added += res == "added"
+        cap_live(c, int(time.time()) - 3 * 86400)
         c.commit()
     meta_set("last_sync", {"at": int(time.time()), "added": added, "error": None})
     return added
@@ -830,6 +850,7 @@ def live_finish(now):
         c.execute("""INSERT INTO plays(ts,track_id,track_name,artist_name,album_name,ms_played,reason_end,source,song,orig_artist)
                      VALUES(?,?,?,?,?,?,?,?,?,?)""", (ts, st["id"], st["name"], st["artist"], st["album"], st["dur"], "livepoll", "api", song,
                                                       was if was != st["artist"] else None))
+        cap_live(c, ts - 60)
         c.commit()
     return True
 
@@ -2555,6 +2576,11 @@ def main():
         return
     if DEMO:
         build_demo()
+    elif not meta_get("live_capped"):   # one-time: shorten old live plays that were logged at full song length
+        with write_lock:
+            n = cap_live(db())
+            db().commit()
+        meta_set("live_capped", {"at": int(time.time()), "plays": n})
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=watch_playback, daemon=True).start()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)

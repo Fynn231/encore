@@ -807,6 +807,18 @@ const Local = (() => {
     }
     return out;
   }
+  /* Spotify's history gives when a play ENDED, so live plays carry the full song length even when skipped. A play can't
+     have lasted longer than the time since the one before it (same rule as cap_live in server.py). plays is sorted. */
+  function capLive() {
+    let prev = null;
+    for (const p of plays) {
+      if (prev !== null && (p.src === "api" || p.src === "lb")) {
+        const gap = Math.max(1000, (p.ts - prev) * 1000);
+        if (p.ms > gap) p.ms = gap;
+      }
+      prev = p.ts;
+    }
+  }
   /* Add plays encore doesn't have yet (same rules as insert_play in server.py). Every match is one play to one play,
      so a song on loop keeps all its plays. Account data ("basic") times are cut down to the minute. */
   function merge(incoming) {
@@ -856,6 +868,7 @@ const Local = (() => {
       if (m.ms === p.ms) dup++; else { m.ms = p.ms; enrich(m); merged++; }
     }
     reindex();
+    capLive();
     return { added: Math.max(0, added), dup, merged };
   }
   const CATALOG = /^(YourLibrary|Playlist\d*)\.json$/;
