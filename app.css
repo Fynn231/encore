@@ -439,3 +439,5 @@ body.drawer-open .scrim { opacity: 1; pointer-events: auto; }
 
 .featnote { font-size: 13px; color: var(--muted, #9a9aa5); line-height: 1.5; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,.04); }
 .featnote b { color: var(--text, #fff); }
+
+.fparen { font-size: .68em; font-weight: 500; color: var(--muted); letter-spacing: 0; }
