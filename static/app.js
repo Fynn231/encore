@@ -372,22 +372,23 @@ function renderTopArtists(items) {
   if (!items.length) return (el.innerHTML = `<div class="empty">No listening in this range.</div>`);
   animateList(el, `${S.range}|${S.sort.artists}|${S.expanded.artists}`, () => drawTopArtists(el, items));
 }
+const featTxt = (a) => (a.feat ? `+${fmt(a.feat)} featured` : "");
 function drawTopArtists(el, items) {
-  const max = items[0][S.sort.artists];
+  const val = (a) => (a.score != null ? a.score : a[S.sort.artists]), max = val(items[0]) || 1;
   const [a0, ...rest] = items;
   const shown = S.expanded.artists ? rest : rest.slice(0, 9);
   el.innerHTML = `
     <div class="spot" data-k="a:${esc(a0.artist_name)}" data-artist-open="${esc(a0.artist_name)}">
       <div class="spot-bg" style="${a0.image ? `background-image:url('${esc(a0.image)}')` : `background:${placeholderBg(a0.artist_name)}`}"></div>
       <div class="rank-big">1</div>
-      <div><h3>${esc(a0.artist_name)}</h3><p>${fmt(a0.plays)} streams · ${fmtMin(a0.ms)} min · ${fmt(a0.tracks)} tracks${a0.genres && a0.genres.length ? " · " + esc(a0.genres.slice(0, 2).join(", ")) : ""}</p></div>
+      <div><h3>${esc(a0.artist_name)}</h3><p>${fmt(a0.plays)} streams${a0.feat ? " · " + featTxt(a0) : ""} · ${fmtMin(a0.ms)} min · ${fmt(a0.tracks)} tracks${a0.genres && a0.genres.length ? " · " + esc(a0.genres.slice(0, 2).join(", ")) : ""}</p></div>
     </div>
     ${shown.map((a, j) => `
       <div class="row" data-k="a:${esc(a.artist_name)}" data-artist-open="${esc(a.artist_name)}">
         <div class="rank">${j + 2}</div>${art(a.image, a.artist_name, "round")}
         <div style="min-width:0"><div class="t1">${esc(a.artist_name)}${moveBadge(j + 1, a.prev_rank)}</div>
-          <div class="share"><i style="width:${(a[S.sort.artists] / max) * 100}%"></i></div></div>
-        <div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.ms) : fmt(a.plays)}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" : durTxt(a.ms)}</div></div>
+          <div class="share"><i style="width:${(val(a) / max) * 100}%"></i></div></div>
+        <div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.ms) : fmt(a.plays)}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" : durTxt(a.ms)}${a.feat ? ` · ${featTxt(a)}` : ""}</div></div>
       </div>`).join("")}`;
 }
 
@@ -629,7 +630,7 @@ async function loadAllInner() {
   const lim = (k) => (S.expanded[k] ? 50 : 10);
   const [ov, tl, ta, tt, al, clock, ins, rec, yrs] = await Promise.all([
     api(`/api/overview?${q()}`), api(`/api/timeline?${q()}`),
-    api(`/api/top?kind=artists&limit=${lim("artists")}&sort=${S.sort.artists}&${q()}`),
+    api(`/api/top?kind=artists&feats=1&limit=${lim("artists")}&sort=${S.sort.artists}&${q()}`),
     api(`/api/top?kind=tracks&limit=${lim("tracks")}&sort=${S.sort.tracks}&${q()}`),
     api(`/api/top?kind=albums&limit=20&${q()}`), api(`/api/clock?${q()}`),
     api(`/api/insights?${q()}`), api(`/api/recent?limit=30`), api(`/api/years`),
@@ -644,7 +645,7 @@ async function loadAllInner() {
 }
 
 async function refreshList(kind) {
-  const r = await api(`/api/top?kind=${kind}&limit=${S.expanded[kind] ? 50 : 10}&sort=${S.sort[kind]}&${q()}`);
+  const r = await api(`/api/top?kind=${kind}${kind === "artists" ? "&feats=1" : ""}&limit=${S.expanded[kind] ? 50 : 10}&sort=${S.sort[kind]}&${q()}`);
   kind === "artists" ? renderTopArtists(r.items) : renderTopTracks(r.items);
 }
 
@@ -741,9 +742,12 @@ async function openArtist(name) {
       ${a.first ? `<div class="firstlisten">${!a.first.sure ? `You were already playing <b>${esc(a.name)}</b> when your history here begins. Last played ${ago(a.total.last_ts)}.` : `You first heard <b>${esc(a.name)}</b> on <b>${dateFmt(a.first.ts, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</b> with “${esc(a.first.track_name)}”, ${fmt(daysAgo)} days ago. Last played ${ago(a.total.last_ts)}.`}</div>` : ""}
       <div class="fixrow"><button class="btn ghost" data-cr="aka" data-name="${esc(a.name)}">Also known as…</button></div>
       <div><h3>Your history with ${esc(a.name)}</h3><div class="d-chart" id="dchart"></div></div>
+      ${a.featured && a.featured.plays ? `<div class="featnote">Also on <b>${fmt(a.featured.plays)}</b> ${a.featured.plays === 1 ? "stream" : "streams"} of other artists' songs (${fmt(a.featured.tracks)} ${a.featured.tracks === 1 ? "song" : "songs"}). In rankings each counts as half a stream: Spotify says lead artists get more weight than features, but doesn't publish the ratio.</div>` : ""}
       <div><h3>Your top tracks · ${fmt(a.total.tracks)} played</h3>
         ${a.tracks.map((t, i) => `<div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}"><div class="rank">${i + 1}</div>${art(t.image, t.track_name)}<div style="min-width:0"><div class="t1">${esc(t.track_name)}</div><div class="t2">since ${dateFmt(t.first_ts, { month: "short", year: "numeric" })}</div></div><div class="metric"><div class="m1">${fmt(t.plays)}</div><div class="m2">${fmtMin(t.ms)} min</div></div></div>`).join("")}
       </div>
+      ${a.featured && a.featured.items.length ? `<div><h3>Featured on</h3>
+        ${a.featured.items.map((t, i) => `<div class="row" data-track="${esc(t.track_id || "")}" data-name="${esc(t.track_name)}" data-artist="${esc(t.artist_name)}"><div class="rank">${i + 1}</div>${art(t.image, t.track_name)}<div style="min-width:0"><div class="t1">${esc(t.track_name)}</div><div class="t2">with ${esc(t.artist_name)}</div></div><div class="metric"><div class="m1">${fmt(t.plays)}</div><div class="m2">${fmtMin(t.ms)} min</div></div></div>`).join("")}</div>` : ""}
     </div>`);
   areaChart($("#dchart"), a.history, { metric: "plays", id: "dg" });
 }

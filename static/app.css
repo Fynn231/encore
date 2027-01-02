@@ -436,3 +436,6 @@ body.drawer-open .scrim { opacity: 1; pointer-events: auto; }
 .crform { display: grid; gap: 8px; width: 100%; }
 .crform input { padding: 9px 12px; border-radius: 10px; background: var(--surface-3); border: 1px solid var(--line, rgba(255,255,255,.1)); color: inherit; font: inherit; }
 @media (max-width: 520px) { .crow { flex-direction: column; align-items: stretch; } .cbtns { justify-content: flex-end; } }
+
+.featnote { font-size: 13px; color: var(--muted, #9a9aa5); line-height: 1.5; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,.04); }
+.featnote b { color: var(--text, #fff); }

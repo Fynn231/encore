@@ -987,7 +987,7 @@ def run_device_sync():
 
 
 def worker():
-    last_poll = last_lb = last_dev = last_live = 0
+    last_poll = last_lb = last_dev = last_live = last_feat = 0
     while True:
         try:
             if not DEMO and (read_json(CONFIG_PATH, {}) or {}).get("listenbrainz_user") and (
@@ -1010,6 +1010,17 @@ def worker():
                         except Exception:
                             traceback.print_exc()   # e.g. the disk is full, so even the error can't be saved
                 run_enrichment()
+                if time.time() - last_feat >= 12 and not meta_get("feat_fill_off"):   # gently: Spotify rate-limits small apps
+                    last_feat = time.time()
+                    try:
+                        feat_fill()
+                    except SpotifyError as e:
+                        if e.status == 429:
+                            last_feat = time.time() + 900   # told to slow down: leave it alone for 15 minutes
+                        else:
+                            traceback.print_exc()
+                    except Exception:
+                        traceback.print_exc()
                 if time.time() - last_live >= 6:
                     last_live = time.time()
                     try:
@@ -1597,6 +1608,65 @@ def attach_artist_art(rows):
     return rows
 
 
+FEAT_W = 0.5   # a featured artist counts as half a stream in rankings; Spotify says primary artists get "more weight" but doesn't publish the ratio
+
+
+def alias_name(n):
+    al, seen = credit_rules()["aliases"], set()
+    while n in al and n not in seen:
+        seen.add(n)
+        n = al[n]
+    return n
+
+
+def feat_credits(f, t):
+    """Artists credited as a featured / secondary artist on tracks played in [f, t): {name: {plays, ms, tracks}}.
+    Needs the track's full artist list (tracks.artists), which feat_fill() collects from Spotify in the background."""
+    out = {}
+    for r in db().execute("""SELECT j.value n, p.artist_name a, SUM(p.ms_played>=?) plays, SUM(p.ms_played) ms, COUNT(DISTINCT p.song) tracks
+            FROM plays p JOIN tracks t ON t.id=p.track_id, json_each(t.artists) j
+            WHERE p.ts>=? AND p.ts<? AND j.value IS NOT NULL AND j.value != p.artist_name COLLATE NOCASE
+            GROUP BY j.value, p.artist_name""", (STREAM_MS, f, t)):
+        n = alias_name(r["n"])
+        if n.lower() == r["a"].lower():
+            continue
+        o = out.setdefault(n, {"plays": 0, "ms": 0, "tracks": 0})
+        o["plays"] += r["plays"] or 0
+        o["ms"] += r["ms"] or 0
+        o["tracks"] += r["tracks"]
+    return out
+
+
+def feat_fill():
+    """Fetch the full artist list for played tracks encore doesn't have it for yet (most played first). Returns how many
+    tracks are still to do."""
+    c = db()
+    todo = [r[0] for r in c.execute("""SELECT track_id FROM plays WHERE track_id IS NOT NULL AND track_id NOT LIKE 'demo%'
+        AND track_id NOT IN (SELECT id FROM tracks WHERE artists IS NOT NULL) GROUP BY track_id ORDER BY COUNT(*) DESC LIMIT 51""")]
+    if not todo:
+        return 0
+    ids = todo[:50]
+    try:
+        got = (sp.get("/tracks", {"ids": ",".join(ids)}) or {}).get("tracks") or []
+    except SpotifyError as e:
+        if e.status in (403, 404):
+            meta_set("feat_fill_off", True)
+            return 0
+        if e.status != 400:
+            raise
+        got = []   # a bad id in the batch: mark them all done rather than asking forever
+    with write_lock:
+        for t in got:
+            upsert_track(t)
+        now = int(time.time())
+        for i in ids:   # ids Spotify no longer knows (or relinked to another id): mark done so we don't ask again
+            c.execute("INSERT OR IGNORE INTO tracks(id, artists, fetched) VALUES(?, '[]', ?)", (i, now))
+            c.execute("UPDATE tracks SET artists='[]' WHERE id=? AND artists IS NULL", (i,))
+        c.commit()
+    _cache.clear()
+    return len(todo) - len(ids)
+
+
 def api_top(q):
     f, t = resolve_range(q)
     kind = q.get("kind", "tracks")
@@ -1604,9 +1674,25 @@ def api_top(q):
     order = "ms DESC, plays DESC" if q.get("sort") == "ms" else "plays DESC, ms DESC"
     base = f"SUM(ms_played>={STREAM_MS}) plays, SUM(ms_played) ms"
     if kind == "artists":
+        feats = q.get("feats") == "1"
         rows = db().execute(f"""SELECT artist_name, {base}, COUNT(DISTINCT song) tracks
-            FROM plays WHERE ts>=? AND ts<? GROUP BY artist_name ORDER BY {order} LIMIT ?""", (f, t, limit))
-        rows = attach_artist_art([dict(r) for r in rows])
+            FROM plays WHERE ts>=? AND ts<? GROUP BY artist_name ORDER BY {order} LIMIT ?""", (f, t, 100000 if feats else limit))
+        rows = [dict(r) for r in rows]
+        if feats:   # rank by streams + half a stream for every featured play
+            by = {r["artist_name"]: r for r in rows}
+            for n, v in feat_credits(f, t).items():
+                r = by.get(n)
+                if not r:
+                    r = by[n] = {"artist_name": n, "plays": 0, "ms": 0, "tracks": 0}
+                    rows.append(r)
+                r["feat"], r["feat_ms"] = v["plays"], v["ms"]
+            byms = q.get("sort") == "ms"
+            for r in rows:
+                r["feat"], r["feat_ms"] = r.get("feat", 0), r.get("feat_ms", 0)
+                r["score"] = (r["ms"] + FEAT_W * r["feat_ms"]) if byms else (r["plays"] + FEAT_W * r["feat"])
+            rows.sort(key=lambda r: (r["score"], r["ms"] if not byms else r["plays"]), reverse=True)
+            rows = rows[:limit]
+        rows = attach_artist_art(rows)
     elif kind == "albums":
         rows = db().execute(f"""SELECT album_name, artist_name, MAX(track_id) track_id, COUNT(DISTINCT CASE WHEN ms_played>={STREAM_MS} THEN song END) songs, {base}
             FROM plays WHERE ts>=? AND ts<? AND album_name IS NOT NULL GROUP BY album_name, artist_name
@@ -1791,11 +1877,19 @@ def api_artist(q):
     tracks = attach_track_art([dict(r) for r in c.execute(f"""SELECT MAX(track_id) track_id, track_name, artist_name,
         SUM(ms_played>={STREAM_MS}) plays, SUM(ms_played) ms, MIN(ts) first_ts FROM plays WHERE artist_name=?
         GROUP BY song ORDER BY plays DESC LIMIT 12""", (name,))])
+    names = [name] + [k for k in credit_rules()["aliases"] if alias_name(k) == name]
+    mark = ",".join("?" * len(names))
+    fjoin = f"""FROM plays p JOIN tracks t ON t.id=p.track_id, json_each(t.artists) j
+        WHERE j.value IN ({mark}) AND p.artist_name != ? COLLATE NOCASE"""
+    ft = c.execute(f"SELECT COALESCE(SUM(p.ms_played>={STREAM_MS}),0) plays, COALESCE(SUM(p.ms_played),0) ms, COUNT(DISTINCT p.song) tracks {fjoin}", (*names, name)).fetchone()
+    fitems = attach_track_art([dict(r) for r in c.execute(f"""SELECT MAX(p.track_id) track_id, p.track_name, p.artist_name,
+        SUM(p.ms_played>={STREAM_MS}) plays, SUM(p.ms_played) ms, MIN(p.ts) first_ts {fjoin} GROUP BY p.song ORDER BY plays DESC LIMIT 8""", (*names, name))])
+    featured = {"plays": ft["plays"], "ms": ft["ms"], "tracks": ft["tracks"], "items": fitems, "weight": FEAT_W}
     mn = tot["first_ts"] or int(time.time())
     hist = series(mn, int(time.time()) + 1, "AND artist_name=?", (name,))
     head = attach_artist_art([{"artist_name": name}])[0]
     return {"name": name, "image": head.get("image"), "genres": head.get("genres"), "total": tot, "in_range": inr,
-            "first": {**dict(first), "sure": first["ts"] >= known_from()} if first else None, "rank": rank, "tracks": tracks, "history": hist}
+            "first": {**dict(first), "sure": first["ts"] >= known_from()} if first else None, "rank": rank, "tracks": tracks, "featured": featured, "history": hist}
 
 
 def api_track(q):
