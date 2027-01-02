@@ -389,8 +389,8 @@ function drawTopArtists(el, items) {
         <div class="rank">${j + 2}</div>${art(a.image, a.artist_name, "round")}
         <div style="min-width:0"><div class="t1">${esc(a.artist_name)}${moveBadge(j + 1, a.prev_rank)}</div>
           <div class="share"><i style="width:${(val(a) / max) * 100}%"></i></div></div>
-        ${a.plays === 0 && a.feat ? `<div class="metric"><div class="m1">${S.sort.artists === "ms" ? `<small class="fparen">(${durTxt(a.feat_ms)})</small>` : featN(fmt(a.feat))}</div><div class="m2">${S.sort.artists === "ms" ? `${featN(fmt(a.feat))} featured` : `featured · ${durTxt(a.feat_ms)}`}</div></div>`
-          : `<div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.ms) : fmt(a.plays)}${a.feat && S.sort.artists !== "ms" ? " " + featN("+" + fmt(a.feat)) : ""}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" + (a.feat ? " " + featN("+" + fmt(a.feat)) : "") : durTxt(a.ms)}</div></div>`}
+        ${a.plays === 0 && a.feat ? `<div class="metric"><div class="m1">${S.sort.artists === "ms" ? featN(durTxt(a.feat_ms)) : featN(fmt(a.feat))}</div><div class="m2">featured ${S.sort.artists === "ms" ? featN(fmt(a.feat)) : featN(durTxt(a.feat_ms))}</div></div>`
+          : `<div class="metric"><div class="m1">${S.sort.artists === "ms" ? durTxt(a.ms) + (a.feat ? " " + featN("+" + durTxt(a.feat_ms)) : "") : fmt(a.plays) + (a.feat ? " " + featN("+" + fmt(a.feat)) : "")}</div><div class="m2">${S.sort.artists === "ms" ? fmt(a.plays) + " streams" + (a.feat ? " " + featN("+" + fmt(a.feat)) : "") : durTxt(a.ms) + (a.feat ? " " + featN("+" + durTxt(a.feat_ms)) : "")}</div></div>`}
       </div>`).join("")}`;
 }
 
